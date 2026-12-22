@@ -500,29 +500,47 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _DashboardMetricTile(
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final narrow = constraints.maxWidth < 380;
+                      final tiles = [
+                        _DashboardMetricTile(
                           label: "Today's Research",
                           value: '${provider.researchFocusMinutesToday} min',
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _DashboardMetricTile(
+                        _DashboardMetricTile(
                           label: 'Weekly Research',
                           value: '${provider.researchFocusMinutesThisWeek} min',
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _DashboardMetricTile(
+                        _DashboardMetricTile(
                           label: 'Research Tasks',
                           value: '${researchTasks.length} open',
                         ),
-                      ),
-                    ],
+                      ];
+                      if (narrow) {
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: tiles
+                              .map(
+                                (t) => SizedBox(
+                                  width: (constraints.maxWidth - 8) / 2,
+                                  child: t,
+                                ),
+                              )
+                              .toList(),
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: tiles[0]),
+                          const SizedBox(width: 10),
+                          Expanded(child: tiles[1]),
+                          const SizedBox(width: 10),
+                          Expanded(child: tiles[2]),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 14),
                   Row(
@@ -570,11 +588,13 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // OS-level Floating Timer Overlay Status / Permission Prompt
-                  if (_isAndroid && !_hasOverlayPermission)
+                  // OS-level Floating Timer Overlay Status / Graceful Android 13+ Restricted Setting Fallback
+                  if (_isAndroid &&
+                      !_hasOverlayPermission &&
+                      !provider.skipFloatingOverlay)
                     Container(
                       margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: aura.primaryAccent.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(14),
@@ -582,29 +602,98 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                           color: aura.primaryAccent.withValues(alpha: 0.35),
                         ),
                       ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.picture_in_picture_alt_rounded,
+                                color: aura.primaryAccent,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Optional Floating Timer Bubble (Android 13+)',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Android / Google Play Protect may mark "Display over other apps" as a Restricted setting for GitHub APKs. '
+                            'Focus & Research Mode works normally without it.\n'
+                            'To allow the floating bubble: App Info → ⋮ (top right) → Allow restricted settings, then enable Display over other apps.',
+                            style: TextStyle(fontSize: 12, height: 1.4),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              FilledButton.tonalIcon(
+                                onPressed: () async {
+                                  await OsOverlayBridge.openAppInfoSettings();
+                                  await Future<void>.delayed(
+                                    const Duration(milliseconds: 500),
+                                  );
+                                  await _refreshNativePermissions();
+                                },
+                                icon: const Icon(Icons.info_outline_rounded,
+                                    size: 16),
+                                label: const Text('Open App Info'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  await OsOverlayBridge
+                                      .requestOverlayPermission();
+                                  await Future<void>.delayed(
+                                    const Duration(milliseconds: 500),
+                                  );
+                                  await _refreshNativePermissions();
+                                },
+                                icon: const Icon(Icons.layers_outlined,
+                                    size: 16),
+                                label: const Text('Enable Overlay'),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    provider.setSkipFloatingOverlay(true),
+                                child: const Text(
+                                  'Continue without floating timer',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_isAndroid && provider.skipFloatingOverlay)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
                       child: Row(
                         children: [
                           Icon(
-                            Icons.picture_in_picture_alt_rounded,
+                            Icons.notifications_active_outlined,
+                            size: 16,
                             color: aura.primaryAccent,
                           ),
-                          const SizedBox(width: 10),
-                          const Expanded(
+                          const SizedBox(width: 6),
+                          Expanded(
                             child: Text(
-                              'Allow "Display over other apps" to show the live OS-level floating timer bubble when Koshira is minimized.',
-                              style: TextStyle(fontSize: 12.5),
+                              'Running without floating bubble (using standard notification & in-app timer).',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          FilledButton.tonal(
-                            onPressed: () async {
-                              await OsOverlayBridge.requestOverlayPermission();
-                              await Future<void>.delayed(
-                                const Duration(milliseconds: 500),
-                              );
-                              await _refreshNativePermissions();
-                            },
-                            child: const Text('Allow'),
+                          TextButton(
+                            onPressed: () =>
+                                provider.setSkipFloatingOverlay(false),
+                            child: const Text('Re-enable'),
                           ),
                         ],
                       ),
@@ -1184,38 +1273,56 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
           ),
           const SizedBox(height: 12),
 
-          Row(
-            children: [
-              Expanded(
-                child: _StatSummaryCard(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 400;
+              final statCards = [
+                _StatSummaryCard(
                   icon: Icons.science_rounded,
                   label: 'Research Today',
                   value: '${provider.researchFocusMinutesToday}m',
                   subtitle: '${provider.completedFocusSessionsToday} sessions',
                   color: aura.primaryAccent,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatSummaryCard(
+                _StatSummaryCard(
                   icon: Icons.local_fire_department_rounded,
                   label: 'Research Week',
                   value: '${provider.researchFocusMinutesThisWeek}m',
                   subtitle: '${rm.researchStreakDays}d streak',
                   color: aura.secondaryAccent,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatSummaryCard(
+                _StatSummaryCard(
                   icon: Icons.shield_rounded,
                   label: 'Detox Total',
                   value: '${dm.totalDetoxMinutes}m',
                   subtitle: '${dm.totalCompletedSessions} sessions',
                   color: aura.googleBadge,
                 ),
-              ),
-            ],
+              ];
+              if (narrow) {
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: statCards
+                      .map(
+                        (c) => SizedBox(
+                          width: (constraints.maxWidth - 8) / 2,
+                          child: c,
+                        ),
+                      )
+                      .toList(),
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: statCards[0]),
+                  const SizedBox(width: 10),
+                  Expanded(child: statCards[1]),
+                  const SizedBox(width: 10),
+                  Expanded(child: statCards[2]),
+                ],
+              );
+            },
           ),
 
           if (provider.habits.isNotEmpty) ...[

@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import '../models/models.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/alarm_ring_overlay.dart';
 import '../widgets/floating_session_bubble.dart';
-import 'ai_assistant_screen.dart';
 import 'alarm_briefing_screen.dart';
 import 'calendar_screen.dart';
 import 'dashboard_screen.dart';
@@ -22,14 +22,71 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  // Restored familiar v3.0 Home-first layout with clean, simple navigation:
-  // My Day (Home) · To-Do · Calendar · AI · Focus · Settings
-  // (Morning Briefing & Alarms live cleanly in Settings and on Home;
-  //  Research Mode & Detox Mode launch from scrollable Home sections;
-  //  zero floating AI button.)
-  int _index = 0;
+  // Clean navigation without the removed AI tab:
+  // 0: My Day · 1: To-Do · 2: Calendar · 3: Focus · 4: Settings
+  static const int _tabMyDay = 0;
+  static const int _tabTodo = 1;
+  static const int _tabCalendar = 2;
+  static const int _tabFocus = 3;
+  static const int _tabSettings = 4;
 
-  void _selectTab(int idx) => setState(() => _index = idx);
+  static const _navItems = [
+    (
+      icon: Icons.wb_sunny_outlined,
+      active: Icons.wb_sunny_rounded,
+      label: 'My Day',
+    ),
+    (
+      icon: Icons.checklist_outlined,
+      active: Icons.checklist_rounded,
+      label: 'To-Do',
+    ),
+    (
+      icon: Icons.calendar_month_outlined,
+      active: Icons.calendar_month_rounded,
+      label: 'Calendar',
+    ),
+    (
+      icon: Icons.timer_outlined,
+      active: Icons.timer_rounded,
+      label: 'Focus',
+    ),
+    (
+      icon: Icons.settings_outlined,
+      active: Icons.settings_rounded,
+      label: 'Settings',
+    ),
+  ];
+
+  int _index = _tabMyDay;
+  late final List<Widget> _screens;
+
+  @override
+  void initState() {
+    super.initState();
+    _screens = [
+      DashboardScreen(
+        onJumpToTodo: () => _selectTab(_tabTodo),
+        onJumpToCalendar: () => _selectTab(_tabCalendar),
+        onJumpToFocus: () => _selectTab(_tabFocus),
+        onJumpToAlarm: _openBriefingAndAlarms,
+        onJumpToSettings: () => _selectTab(_tabSettings),
+      ),
+      TodoScreen(
+        onJumpToFocus: () => _selectTab(_tabFocus),
+        onJumpToSettings: () => _selectTab(_tabSettings),
+      ),
+      const CalendarScreen(),
+      const FocusHabitsScreen(),
+      const SettingsSyncScreen(),
+    ];
+  }
+
+  void _selectTab(int idx) {
+    final safeIdx = idx.clamp(0, _screens.length - 1);
+    if (safeIdx == _index) return;
+    setState(() => _index = safeIdx);
+  }
 
   void _openBriefingAndAlarms() {
     Navigator.of(context).push(
@@ -39,72 +96,21 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<AuraProvider>();
     final aura = context.aura;
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final isTabletOrDesktop = screenWidth >= 680;
     final isExtendedDesktop = screenWidth >= 1120;
-    final isVeryNarrowMobile = screenWidth < 420;
-
-    final screens = [
-      DashboardScreen(
-        onJumpToTodo: () => _selectTab(1),
-        onJumpToCalendar: () => _selectTab(2),
-        onJumpToAi: () => _selectTab(3),
-        onJumpToFocus: () => _selectTab(4),
-        onJumpToAlarm: _openBriefingAndAlarms,
-        onJumpToSettings: () => _selectTab(5),
-      ),
-      TodoScreen(
-        onJumpToFocus: () => _selectTab(4),
-        onJumpToSettings: () => _selectTab(5),
-      ),
-      const CalendarScreen(),
-      AiAssistantScreen(onJumpToFocus: () => _selectTab(4)),
-      const FocusHabitsScreen(),
-      const SettingsSyncScreen(),
-    ];
-
-    const navItems = [
-      (
-        icon: Icons.wb_sunny_outlined,
-        active: Icons.wb_sunny_rounded,
-        label: 'My Day',
-      ),
-      (
-        icon: Icons.checklist_outlined,
-        active: Icons.checklist_rounded,
-        label: 'To-Do',
-      ),
-      (
-        icon: Icons.calendar_month_outlined,
-        active: Icons.calendar_month_rounded,
-        label: 'Calendar',
-      ),
-      (
-        icon: Icons.auto_awesome_outlined,
-        active: Icons.auto_awesome_rounded,
-        label: 'AI',
-      ),
-      (
-        icon: Icons.timer_outlined,
-        active: Icons.timer_rounded,
-        label: 'Focus',
-      ),
-      (
-        icon: Icons.settings_outlined,
-        active: Icons.settings_rounded,
-        label: 'Settings',
-      ),
-    ];
+    final isVeryNarrowMobile = screenWidth < 360;
 
     final mainBody = SafeArea(
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: isTabletOrDesktop ? 1080 : double.infinity,
+            maxWidth: isExtendedDesktop
+                ? 1120
+                : (isTabletOrDesktop ? 960 : double.infinity),
           ),
-          child: IndexedStack(index: _index, children: screens),
+          child: IndexedStack(index: _index, children: _screens),
         ),
       ),
     );
@@ -152,7 +158,7 @@ class _HomeShellState extends State<HomeShell> {
                       ],
                     ),
                   ),
-                  destinations: navItems
+                  destinations: _navItems
                       .map(
                         (item) => NavigationRailDestination(
                           icon: Icon(item.icon),
@@ -179,7 +185,7 @@ class _HomeShellState extends State<HomeShell> {
                   : NavigationDestinationLabelBehavior.alwaysShow,
               backgroundColor: aura.cardBackground,
               indicatorColor: aura.primaryAccent.withValues(alpha: 0.22),
-              destinations: navItems
+              destinations: _navItems
                   .map(
                     (item) => NavigationDestination(
                       icon: Icon(item.icon),
@@ -192,43 +198,58 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
 
-        // Compact Floating Timer Bubble (call-bubble style) when Focus,
-        // Research, or Detox session is active & minimized
-        if (provider.hasMinimizedSessionBubble)
-          Positioned(
-            right: 18,
-            bottom: isTabletOrDesktop ? 24 : 88,
-            child: FloatingSessionBubble(
-              onOpenFocusTab: () => _selectTab(4),
-            ),
+        // Narrow Selector so 1-second timer ticks never rebuild the Shell/NavBar
+        Selector<
+            AuraProvider,
+            ({
+              bool hasMinimizedBubble,
+              bool isFullscreen,
+              String? detoxBlockedTarget,
+              AlarmModel? ringingAlarm,
+            })>(
+          selector: (_, p) => (
+            hasMinimizedBubble: p.hasMinimizedSessionBubble,
+            isFullscreen: p.isFocusSessionFullscreen,
+            detoxBlockedTarget: p.activeDetoxBlockedTarget,
+            ringingAlarm: p.ringingAlarm,
           ),
-
-        // Dedicated Fullscreen Focus / Research Experience
-        if (provider.isFocusSessionFullscreen)
-          const Positioned.fill(
-            child: FocusFullscreenScreen(),
-          ),
-
-        // Fullscreen Detox Mode Enforcement Overlay (Soft Block & Hard Block)
-        if (provider.activeDetoxBlockedTarget != null)
-          Positioned.fill(
-            child: DetoxOverlayScreen(
-              blockedTarget: provider.activeDetoxBlockedTarget!,
-              onReturnToGoal: () {
-                if (provider.isFocusRunning) {
-                  provider.openFullscreenSession();
-                } else {
-                  _selectTab(4);
-                }
-              },
-            ),
-          ),
-
-        // Full-Screen Smart Wake-Up Alarm Overlay
-        if (provider.ringingAlarm != null)
-          Positioned.fill(
-            child: AlarmRingOverlay(alarm: provider.ringingAlarm!),
-          ),
+          builder: (context, overlay, _) {
+            return Stack(
+              children: [
+                if (overlay.hasMinimizedBubble)
+                  Positioned(
+                    right: 18,
+                    bottom: isTabletOrDesktop ? 24 : 88,
+                    child: FloatingSessionBubble(
+                      onOpenFocusTab: () => _selectTab(_tabFocus),
+                    ),
+                  ),
+                if (overlay.isFullscreen)
+                  const Positioned.fill(
+                    child: FocusFullscreenScreen(),
+                  ),
+                if (overlay.detoxBlockedTarget != null)
+                  Positioned.fill(
+                    child: DetoxOverlayScreen(
+                      blockedTarget: overlay.detoxBlockedTarget!,
+                      onReturnToGoal: () {
+                        final p = context.read<AuraProvider>();
+                        if (p.isFocusRunning) {
+                          p.openFullscreenSession();
+                        } else {
+                          _selectTab(_tabFocus);
+                        }
+                      },
+                    ),
+                  ),
+                if (overlay.ringingAlarm != null)
+                  Positioned.fill(
+                    child: AlarmRingOverlay(alarm: overlay.ringingAlarm!),
+                  ),
+              ],
+            );
+          },
+        ),
       ],
     );
   }

@@ -106,12 +106,20 @@ class MainActivity : FlutterActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                         !Settings.canDrawOverlays(this)
                     ) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            openAppInfoDetails()
+                        }
                     }
+                    result.success(true)
+                }
+                "openAppInfoSettings" -> {
+                    openAppInfoDetails()
                     result.success(true)
                 }
                 "hasDetoxAccessPermission" -> {
@@ -476,6 +484,17 @@ class MainActivity : FlutterActivity() {
             }
             pendingSpeechResult?.success(spoken)
             pendingSpeechResult = null
+        }
+    }
+
+    private fun openAppInfoDetails() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 

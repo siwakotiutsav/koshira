@@ -33,8 +33,72 @@ class GeminiLiveResponse {
 /// [SpeechManager] can automatically fall back to Device Voice.
 class GeminiLiveService {
   static const String defaultLiveModel = 'gemini-2.0-flash-exp';
-  static const String _wsBase =
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.BidiGenerateContent/BidiGenerateContent';
+  static const String _wsHost = 'generativelanguage.googleapis.com';
+  static const String _wsPath =
+      '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+  /// Sanitizes a user-supplied Gemini API key on save and before connecting:
+  /// trims whitespace/quotes/newlines and strips any trailing `#` or accidental
+  /// URL fragments.
+  static String sanitizeApiKey(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return '';
+    // Strip any URL fragment (e.g. accidental trailing "#" or "#section")
+    final hashIdx = cleaned.indexOf('#');
+    if (hashIdx >= 0) {
+      cleaned = cleaned.substring(0, hashIdx);
+    }
+    // Strip surrounding quotes and any embedded whitespace/control chars
+    cleaned = cleaned
+        .replaceAll('"', '')
+        .replaceAll("'", '')
+        .replaceAll(RegExp(r'\s+'), '')
+        .trim();
+    return cleaned;
+  }
+
+  /// Masks an API key as `...XXXX` so raw credentials are never shown in UI
+  /// banners, SnackBars, or error logs.
+  static String maskApiKey(String raw) {
+    final clean = sanitizeApiKey(raw);
+    if (clean.isEmpty) return '';
+    if (clean.length <= 4) return '****';
+    return '...${clean.substring(clean.length - 4)}';
+  }
+
+  /// Replaces any raw API key or `key=...` query param inside error messages
+  /// with its masked suffix (`...XXXX`).
+  static String sanitizeErrorMessage(String message, {String apiKey = ''}) {
+    var out = message;
+    final clean = sanitizeApiKey(apiKey);
+    if (clean.isNotEmpty) {
+      final masked = maskApiKey(clean);
+      out = out.replaceAll(clean, masked);
+      out = out.replaceAll(Uri.encodeQueryComponent(clean), masked);
+    }
+    out = out.replaceAllMapped(
+      RegExp(r'([?&]key=)([^&\s\x27"#)]+)'),
+      (m) => '${m.group(1)}${maskApiKey(m.group(2) ?? '')}',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'AIza[0-9A-Za-z_\-]{12,}'),
+      (m) => maskApiKey(m.group(0) ?? ''),
+    );
+    return out;
+  }
+
+  /// Builds the exact official Gemini Live WebSocket URI:
+  /// `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=<CLEAN_KEY>`
+  /// Never emits `https://`, never emits `:0`, and strips any `#` fragment.
+  static Uri buildWebSocketUri(String rawApiKey) {
+    final cleanKey = sanitizeApiKey(rawApiKey);
+    return Uri(
+      scheme: 'wss',
+      host: _wsHost,
+      path: _wsPath,
+      queryParameters: {'key': cleanKey},
+    );
+  }
 
   final MicCaptureService _mic = MicCaptureService();
   WebSocket? _activeSocket;
@@ -99,7 +163,7 @@ class GeminiLiveService {
     String model = defaultLiveModel,
     bool Function()? isCancelled,
   }) async {
-    final cleanKey = apiKey.trim();
+    final cleanKey = sanitizeApiKey(apiKey);
     if (cleanKey.isEmpty) {
       return const GeminiLiveResponse(
         success: false,
@@ -114,8 +178,8 @@ class GeminiLiveService {
     final textBuf = StringBuffer();
 
     try {
-      final uri = '$_wsBase?key=${Uri.encodeQueryComponent(cleanKey)}';
-      final ws = await WebSocket.connect(uri).timeout(
+      final wsUri = buildWebSocketUri(cleanKey);
+      final ws = await WebSocket.connect(wsUri.toString()).timeout(
         const Duration(seconds: 12),
       );
       _activeSocket = ws;
@@ -247,30 +311,31 @@ class GeminiLiveService {
         audioWavPath: wavFile.path,
       );
     } on WebSocketException catch (e) {
-      final msg = e.message;
-      final is429 = msg.contains('429') || msg.toLowerCase().contains('quota');
+      final safeMsg = sanitizeErrorMessage(e.message, apiKey: cleanKey);
+      final is429 =
+          safeMsg.contains('429') || safeMsg.toLowerCase().contains('quota');
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
         error: is429
             ? 'Gemini Free Tier rate limit reached (HTTP 429). Automatically using Device Voice.'
-            : 'Gemini Live connection failed ($msg). Automatically using Device Voice.',
+            : 'Gemini Live connection failed ($safeMsg). Automatically using Device Voice.',
       );
     } on TimeoutException {
       return const GeminiLiveResponse(
         success: false,
-        error:
-            'Gemini Live timed out. Automatically using Device Voice.',
+        error: 'Gemini Live timed out. Automatically using Device Voice.',
       );
     } catch (e) {
-      final s = '$e';
-      final is429 = s.contains('429') || s.toLowerCase().contains('quota');
+      final safeErr = sanitizeErrorMessage('$e', apiKey: cleanKey);
+      final is429 =
+          safeErr.contains('429') || safeErr.toLowerCase().contains('quota');
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
         error: is429
             ? 'Gemini Free Tier rate limit reached (HTTP 429). Automatically using Device Voice.'
-            : 'Gemini Live unavailable ($s). Automatically using Device Voice.',
+            : 'Gemini Live unavailable ($safeErr). Automatically using Device Voice.',
       );
     } finally {
       await closeSession();
@@ -288,7 +353,7 @@ class GeminiLiveService {
     String model = defaultLiveModel,
     void Function(double level)? onMicLevel,
   }) async {
-    final cleanKey = apiKey.trim();
+    final cleanKey = sanitizeApiKey(apiKey);
     if (cleanKey.isEmpty) {
       return const GeminiLiveResponse(
         success: false,
@@ -302,8 +367,8 @@ class GeminiLiveService {
     final textBuf = StringBuffer();
 
     try {
-      final uri = '$_wsBase?key=${Uri.encodeQueryComponent(cleanKey)}';
-      final ws = await WebSocket.connect(uri).timeout(
+      final wsUri = buildWebSocketUri(cleanKey);
+      final ws = await WebSocket.connect(wsUri.toString()).timeout(
         const Duration(seconds: 12),
       );
       _activeSocket = ws;
@@ -443,14 +508,15 @@ class GeminiLiveService {
         audioWavPath: wavPath,
       );
     } catch (e) {
-      final s = '$e';
-      final is429 = s.contains('429') || s.toLowerCase().contains('quota');
+      final safeErr = sanitizeErrorMessage('$e', apiKey: cleanKey);
+      final is429 =
+          safeErr.contains('429') || safeErr.toLowerCase().contains('quota');
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
         error: is429
             ? 'Gemini Free Tier limit reached (HTTP 429). Switched to Device Voice.'
-            : 'Gemini Live session error ($s). Switched to Device Voice.',
+            : 'Gemini Live session error ($safeErr). Switched to Device Voice.',
       );
     } finally {
       await closeSession();

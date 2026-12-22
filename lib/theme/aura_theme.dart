@@ -211,11 +211,17 @@ class AuraTheme {
     }
   }
 
+  static final Map<String, ThemeData> _themeCache = {};
+
   static ThemeData build({
     required Brightness brightness,
     required AuraAtmosphere atmosphere,
     bool useGoogleFonts = true,
   }) {
+    final cacheKey = '${brightness.name}_${atmosphere.name}_$useGoogleFonts';
+    final cached = _themeCache[cacheKey];
+    if (cached != null) return cached;
+
     final palette = paletteFor(atmosphere, brightness);
     final isDark = brightness == Brightness.dark;
 
@@ -262,7 +268,7 @@ class AuraTheme {
       );
     }
 
-    return ThemeData(
+    final theme = ThemeData(
       useMaterial3: true,
       brightness: brightness,
       colorScheme: colorScheme,
@@ -314,6 +320,8 @@ class AuraTheme {
         ),
       ),
     );
+    _themeCache[cacheKey] = theme;
+    return theme;
   }
 }
 

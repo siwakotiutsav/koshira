@@ -131,6 +131,9 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         provider.chatMessages.isNotEmpty;
 
     return Scaffold(
+      appBar: Navigator.of(context).canPop()
+          ? AppBar(title: const Text('Koshira Assistant'))
+          : null,
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
         children: [

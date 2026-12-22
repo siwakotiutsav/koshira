@@ -19,6 +19,7 @@ import 'package:auraday/services/reminder_service.dart';
 import 'package:auraday/services/update_service.dart';
 import 'package:auraday/services/weather_service.dart';
 import 'package:auraday/state/aura_provider.dart';
+import 'package:auraday/theme/aura_theme.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -202,6 +203,29 @@ END:VCALENDAR''';
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});
 
+      // 0. v4.5.1 Gemini Live WebSocket URI & API key sanitization / masking
+      const dirtyKey = '  "AIzaSyDemoTestKey9876543210#fragment"  ';
+      final cleanKey = GeminiLiveService.sanitizeApiKey(dirtyKey);
+      expect(cleanKey, 'AIzaSyDemoTestKey9876543210');
+
+      final wsUri = GeminiLiveService.buildWebSocketUri(dirtyKey);
+      expect(wsUri.scheme, 'wss');
+      expect(wsUri.hasPort, isFalse);
+      expect(
+        wsUri.toString(),
+        'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=AIzaSyDemoTestKey9876543210',
+      );
+      expect(wsUri.toString().contains(':0'), isFalse);
+      expect(wsUri.toString().contains('#'), isFalse);
+      expect(wsUri.toString().startsWith('https://'), isFalse);
+
+      final maskedErr = GeminiLiveService.sanitizeErrorMessage(
+        "Connection to 'https://generativelanguage.googleapis.com/ws?key=AIzaSyDemoTestKey9876543210' failed",
+        apiKey: cleanKey,
+      );
+      expect(maskedErr.contains('AIzaSyDemoTestKey9876543210'), isFalse);
+      expect(maskedErr, contains('...3210'));
+
       // 1. PCM -> WAV container header verification
       final fakePcm = Uint8List.fromList(List<int>.filled(480, 0));
       final wav = GeminiLiveService.wrapPcm16AsWav(fakePcm, sampleRate: 24000);
@@ -219,12 +243,19 @@ END:VCALENDAR''';
       expect(json.containsKey('geminiApiKey'), isFalse);
       expect(AiProviderType.values, [AiProviderType.gemini]);
 
-      // 3. Legacy v4.1.6 Kokoro voiceType safely migrates to Device Voice
+      // 3. Legacy v4.1.x/v4.5.0 prefs safely migrate to Device Voice & quiet-by-default toggles
       final migrated = KoshiraVoiceSettings.fromJson({
         'voiceType': 'koshiraFemaleAfHeart',
         'voiceChoice': 'bestFemale',
+        'speakMorningBriefing': true,
+        'speakResearchAnnouncements': true,
+        'speakTaskReminders': true,
       });
       expect(migrated.voiceType, KoshiraVoiceType.deviceVoice);
+      expect(migrated.speakMorningBriefing, isFalse);
+      expect(migrated.speakResearchAnnouncements, isFalse);
+      expect(migrated.speakTaskReminders, isFalse);
+      expect(migrated.speechPolicyVersion, KoshiraVoiceSettings.currentSpeechPolicyVersion);
 
       // 4. Gemini Live BYOK selected with no API key -> clean error & automatic fallback to Device Voice
       final provider = AuraProvider();
@@ -281,6 +312,60 @@ END:VCALENDAR''';
       );
       await provider.handleAppLifecycleState(AppLifecycleState.resumed);
       expect(provider.voiceService.lastSpokenText, isEmpty);
+
+      // v4.5.1: One-shot focus session announcement guard + immediate lifecycle stop on minimize
+      await provider.updateVoicePrefs(
+        provider.voicePrefs.copyWith(speakResearchAnnouncements: true),
+      );
+      await provider.announceResearchSession(
+        'Research session started.',
+        oneShotToken: 'session_abc',
+      );
+      expect(provider.voiceService.lastSpokenText, 'Research session started.');
+
+      // Duplicate call with same one-shot token MUST NOT re-speak or loop
+      await provider.announceResearchSession(
+        'Duplicate looped message',
+        oneShotToken: 'session_abc',
+      );
+      expect(provider.voiceService.lastSpokenText, 'Research session started.');
+
+      // Minimizing/backgrounding (paused, inactive, hidden, detached) MUST stop TTS & mute
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.detached,
+      ]) {
+        await provider.handleAppLifecycleState(state);
+        expect(provider.voiceService.isLifecycleMuted, isTrue);
+        expect(provider.isSpeaking, isFalse);
+        expect(provider.queuedSpeechCount, 0);
+      }
+
+      // Speech attempts while minimized are suppressed
+      await provider.speakText('Should stay silent while minimized');
+      expect(provider.voiceService.lastSpokenText, 'Research session started.');
+
+      // Resuming unmutes cleanly without auto-speaking anything
+      await provider.handleAppLifecycleState(AppLifecycleState.resumed);
+      expect(provider.voiceService.isLifecycleMuted, isFalse);
+      expect(provider.voiceService.lastSpokenText, 'Research session started.');
+
+      // v4.5.1: Graceful Android overlay opt-out persists & theme cache returns identical instance
+      await provider.setSkipFloatingOverlay(true);
+      expect(provider.skipFloatingOverlay, isTrue);
+      final t1 = AuraTheme.build(
+        brightness: Brightness.dark,
+        atmosphere: AuraAtmosphere.dawnLavender,
+        useGoogleFonts: false,
+      );
+      final t2 = AuraTheme.build(
+        brightness: Brightness.dark,
+        atmosphere: AuraAtmosphere.dawnLavender,
+        useGoogleFonts: false,
+      );
+      expect(identical(t1, t2), isTrue);
 
       provider.dispose();
     });
@@ -582,11 +667,11 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Verify clean navigation
+      // Verify clean navigation (AI tab removed from bottom nav / rail)
       expect(find.text('My Day'), findsWidgets);
       expect(find.text('To-Do'), findsWidgets);
       expect(find.text('Calendar'), findsWidgets);
-      expect(find.text('AI'), findsWidgets);
+      expect(find.text('AI'), findsNothing);
       expect(find.text('Focus'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
 
@@ -603,24 +688,11 @@ END:VCALENDAR''';
       );
       expect(find.text('Morning Briefing Summary'), findsWidgets);
 
-      // AI tab: Ask Koshira... + scoped productivity actions
-      await tester.tap(find.text('AI').first);
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Ask Koshira...'), findsOneWidget);
-      await tester.tap(find.text('Review my day'));
-      await tester.pumpAndSettle();
-      final aiScrollable = find
-          .descendant(
-            of: find.byType(AiAssistantScreen),
-            matching: find.byType(Scrollable),
-          )
-          .first;
-      await tester.scrollUntilVisible(
-        find.text('Koshira Executive Actions'),
-        260,
-        scrollable: aiScrollable,
-      );
-      expect(find.text('Koshira Executive Actions'), findsOneWidget);
+      // Verify To-Do and Calendar tabs switch cleanly with updated indices
+      await tester.tap(find.text('To-Do').first);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('Calendar').first);
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Focus tab -> Unified Research Mode (NO redundant duplicate Focus Sessions section!)
       await tester.tap(find.text('Focus').first);
@@ -692,14 +764,14 @@ END:VCALENDAR''';
       await tester.tap(find.text('Return to My Goal'));
       await tester.pump(const Duration(milliseconds: 250));
 
-      // Settings -> Voice Preferences (Device Voice + Gemini Multimodal Live BYOK + AI Studio Guide Card)
+      // Settings -> Voice & Speech Settings (Device Voice + Gemini Live BYOK + granular toggles)
       await tester.tap(find.text('Settings').first);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Voice Preferences'), findsOneWidget);
+      expect(find.text('Voice & Speech Settings'), findsOneWidget);
       expect(find.textContaining('Google OAuth Client ID'), findsNothing);
       expect(find.textContaining('AuraDay'), findsNothing);
 
-      await tester.tap(find.text('Voice Preferences'));
+      await tester.tap(find.text('Voice & Speech Settings'));
       await tester.pumpAndSettle();
       expect(find.text('Device Voice (Default)'), findsOneWidget);
       expect(find.text('Gemini Live Voice (BYOK)'), findsOneWidget);
@@ -712,6 +784,19 @@ END:VCALENDAR''';
       await tester.tap(find.text('Device Voice (Default)'));
       await tester.pumpAndSettle();
 
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Verify on-demand AI Assistant still accessible cleanly from Settings -> AI Preferences
+      await tester.tap(find.text('AI Preferences'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open Productivity Assistant'), findsOneWidget);
+      await tester.tap(find.text('Open Productivity Assistant'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AiAssistantScreen), findsOneWidget);
+      expect(find.text('Ask Koshira...'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
 

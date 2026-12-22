@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'gemini_live_service.dart';
 
 /// Platform secure storage for user-supplied BYOK credentials (Android Keystore
 /// EncryptedSharedPreferences, Windows DPAPI, iOS/macOS Keychain, Linux Secret Service).
@@ -17,17 +18,21 @@ class SecureKeyStorage {
       final val = await _secure
           .read(key: _kGeminiApiKey)
           .timeout(const Duration(seconds: 2));
-      if (val != null) return val.trim();
+      if (val != null) return GeminiLiveService.sanitizeApiKey(val);
     } on MissingPluginException {
-      return _memoryFallback[_kGeminiApiKey] ?? '';
+      return GeminiLiveService.sanitizeApiKey(
+        _memoryFallback[_kGeminiApiKey] ?? '',
+      );
     } catch (_) {
-      return _memoryFallback[_kGeminiApiKey] ?? '';
+      return GeminiLiveService.sanitizeApiKey(
+        _memoryFallback[_kGeminiApiKey] ?? '',
+      );
     }
     return '';
   }
 
   Future<void> writeGeminiApiKey(String apiKey) async {
-    final trimmed = apiKey.trim();
+    final trimmed = GeminiLiveService.sanitizeApiKey(apiKey);
     _memoryFallback[_kGeminiApiKey] = trimmed;
     try {
       if (trimmed.isEmpty) {

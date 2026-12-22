@@ -9,6 +9,7 @@ import '../services/ai_assistant_service.dart';
 import '../services/calendar_sync_service.dart';
 import '../services/device_bridge.dart';
 import '../services/gemini_chat_service.dart';
+import '../services/gemini_live_service.dart';
 import '../services/google_cloud_sync_service.dart';
 import '../services/ics_import_service.dart';
 import '../services/koshira_voice_service.dart';
@@ -32,7 +33,11 @@ class AuraProvider extends ChangeNotifier {
   final Uuid _uuid = const Uuid();
   bool _isHydrating = true;
   bool _isAppBackgrounded = false;
+  bool _skipFloatingOverlay = false;
+  final Set<String> _announcedSessionTokens = {};
   DateTime _lastOsDetoxTriggerAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get skipFloatingOverlay => _skipFloatingOverlay;
 
   bool _isLoaded = false;
   bool get isLoaded => _isLoaded;
@@ -402,10 +407,22 @@ class AuraProvider extends ChangeNotifier {
     return 'Research Mode';
   }
 
+  Future<void> setSkipFloatingOverlay(bool skip) async {
+    if (_skipFloatingOverlay == skip) return;
+    _skipFloatingOverlay = skip;
+    if (skip) {
+      unawaited(OsOverlayBridge.hideFloatingTimer());
+    }
+    notifyListeners();
+    await _persistPrefs();
+  }
+
   void _handleOsBackgroundChanged(bool backgrounded) {
     _isAppBackgrounded = backgrounded;
     if (backgrounded) {
-      if (_isFocusRunning) {
+      // CRITICAL: immediately stop FlutterTts + Gemini Live whenever minimized/backgrounded.
+      unawaited(voiceService.setLifecycleMuted(true));
+      if (_isFocusRunning && !_skipFloatingOverlay) {
         unawaited(
           OsOverlayBridge.showFloatingTimer(
             timeText: _formatTimerMMSS(_focusRemainingSeconds),
@@ -414,22 +431,31 @@ class AuraProvider extends ChangeNotifier {
         );
       }
     } else {
+      unawaited(voiceService.setLifecycleMuted(false));
       unawaited(OsOverlayBridge.hideFloatingTimer());
     }
     notifyListeners();
   }
 
   /// Coordinates OS lifecycle transitions (Android/iOS backgrounding & Windows minimize).
-  /// Strictly NEVER auto-speaks on resume or lifecycle transitions.
+  /// Immediately stops FlutterTts & disconnects Gemini Live on pause/inactive/hidden/detach,
+  /// and strictly NEVER auto-speaks on resume or lifecycle transitions.
   Future<void> handleAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.detached) {
+      await voiceService.setLifecycleMuted(true);
       await OsOverlayBridge.hideFloatingTimer();
+      return;
+    }
+    if (state == AppLifecycleState.inactive) {
+      await voiceService.setLifecycleMuted(true);
       return;
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      await voiceService.setLifecycleMuted(true);
       _handleOsBackgroundChanged(true);
     } else if (state == AppLifecycleState.resumed) {
+      await voiceService.setLifecycleMuted(false);
       _handleOsBackgroundChanged(false);
     }
   }
@@ -454,6 +480,7 @@ class AuraProvider extends ChangeNotifier {
       _completedFocusSessionsToday = prefs['focusSessions'] as int? ?? 0;
       _focusMinutesToday = prefs['focusMinutes'] as int? ?? 0;
       _focusTasksCompletedToday = prefs['focusTasksCompleted'] as int? ?? 0;
+      _skipFloatingOverlay = prefs['skipFloatingOverlay'] as bool? ?? false;
     }
 
     // Start with a clean workspace — do not auto-create sample projects/lists.
@@ -1278,17 +1305,18 @@ class AuraProvider extends ChangeNotifier {
     }
   }
 
-  /// Strictly event-driven speech helper: NEVER speaks while hydrating/loading state.
+  /// Strictly event-driven speech helper: NEVER speaks while hydrating,
+  /// loading state, or minimized/backgrounded.
   Future<void> speakText(
     String text, {
     bool enqueue = false,
     String sourceTag = 'general',
   }) {
-    if (_isHydrating || !_isLoaded) return Future.value();
+    if (_isHydrating || !_isLoaded || _isAppBackgrounded) return Future.value();
     return voiceService.speak(
       text,
       _voicePrefs,
-      geminiApiKey: _aiSettings.geminiApiKey,
+      geminiApiKey: GeminiLiveService.sanitizeApiKey(_aiSettings.geminiApiKey),
       enqueue: enqueue,
       sourceTag: sourceTag,
     );
@@ -1328,17 +1356,26 @@ class AuraProvider extends ChangeNotifier {
         sourceTag: 'reminder',
       );
 
-  Future<void> announceResearchSession(String message) async {
-    if (_isHydrating || !_isLoaded) return;
-    if (_voicePrefs.speakResearchAnnouncements) {
-      await speakText(message, enqueue: true, sourceTag: 'research');
+  Future<void> announceResearchSession(
+    String message, {
+    String? oneShotToken,
+  }) async {
+    if (_isHydrating || !_isLoaded || _isAppBackgrounded) return;
+    if (!_voicePrefs.speakResearchAnnouncements) return;
+    if (oneShotToken != null) {
+      if (_announcedSessionTokens.contains(oneShotToken)) return;
+      _announcedSessionTokens.add(oneShotToken);
+      if (_announcedSessionTokens.length > 64) {
+        _announcedSessionTokens.remove(_announcedSessionTokens.first);
+      }
     }
+    await speakText(message, enqueue: false, sourceTag: 'research');
   }
 
   Future<void> announceDetoxMessage(String message) async {
-    if (_isHydrating || !_isLoaded) return;
+    if (_isHydrating || !_isLoaded || _isAppBackgrounded) return;
     if (_voicePrefs.speakDetoxMessages) {
-      await speakText(message, enqueue: true, sourceTag: 'detox');
+      await speakText(message, enqueue: false, sourceTag: 'detox');
     }
   }
 
@@ -1604,6 +1641,7 @@ class AuraProvider extends ChangeNotifier {
     unawaited(
       announceResearchSession(
         'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
+        oneShotToken: 'research_start_${now.millisecondsSinceEpoch}',
       ),
     );
   }
@@ -2338,6 +2376,7 @@ class AuraProvider extends ChangeNotifier {
           body: '${rec.minutes}m ${rec.mode.label} · Notifications suppressed',
           type: ReminderType.focusSessionStart,
           scheduledAt: DateTime.now(),
+          markAlreadyDispatched: true,
         );
         summary =
             'Started a ${rec.minutes}-minute ${rec.mode.label} for "${rec.taskTitle}" with notifications suppressed.';
@@ -2693,7 +2732,7 @@ class AuraProvider extends ChangeNotifier {
         unawaited(completeCurrentFocusBlock());
       } else {
         _focusRemainingSeconds--;
-        if (_isAppBackgrounded) {
+        if (_isAppBackgrounded && !_skipFloatingOverlay) {
           unawaited(
             OsOverlayBridge.updateFloatingTimer(
               timeText: _formatTimerMMSS(_focusRemainingSeconds),
@@ -2779,12 +2818,18 @@ class AuraProvider extends ChangeNotifier {
         _breakReminderPending = true;
         _breakReminderMessage =
             'Great $completedMins-minute Research session! Take a $breakMins-minute break to stretch and hydrate.';
-        unawaited(announceResearchSession(_breakReminderMessage));
+        unawaited(
+          announceResearchSession(
+            _breakReminderMessage,
+            oneShotToken: 'break_${DateTime.now().millisecondsSinceEpoch}',
+          ),
+        );
         await addCustomReminder(
           title: 'Focus Break Reminder ($breakMins min)',
           body: _breakReminderMessage,
           type: ReminderType.focusSessionStart,
           scheduledAt: DateTime.now(),
+          markAlreadyDispatched: true,
         );
       }
 
@@ -2914,6 +2959,7 @@ class AuraProvider extends ChangeNotifier {
       'focusMinutes': _focusMinutesToday,
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
+      'skipFloatingOverlay': _skipFloatingOverlay,
     });
     _scheduleCloudPush();
   }
@@ -3000,6 +3046,7 @@ class AuraProvider extends ChangeNotifier {
       'focusMinutes': _focusMinutesToday,
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
+      'skipFloatingOverlay': _skipFloatingOverlay,
     });
   }
 
@@ -3159,15 +3206,20 @@ class AuraProvider extends ChangeNotifier {
     String body = '',
     required ReminderType type,
     required DateTime scheduledAt,
+    bool markAlreadyDispatched = false,
   }) async {
     final adjusted = ReminderService.smartScheduleTime(
       proposed: scheduledAt,
       type: type,
       quietHours: _quietHours,
     );
+    final newId = _uuid.v4();
+    if (markAlreadyDispatched) {
+      _dispatchedReminderIds.add(newId);
+    }
     _reminders.add(
       ReminderItem(
-        id: _uuid.v4(),
+        id: newId,
         title: title.trim(),
         body: body.trim(),
         type: type,
@@ -3277,11 +3329,13 @@ class AuraProvider extends ChangeNotifier {
   // --- Multi-Provider AI Assistant ---
 
   Future<void> updateAiSettings(AiSettings next) async {
+    final sanitizedKey = GeminiLiveService.sanitizeApiKey(next.geminiApiKey);
+    final cleanedNext = next.copyWith(geminiApiKey: sanitizedKey);
     final prevKey = _aiSettings.geminiApiKey;
-    _aiSettings = next;
+    _aiSettings = cleanedNext;
     notifyListeners();
-    if (prevKey != next.geminiApiKey) {
-      await _secureKeys.writeGeminiApiKey(next.geminiApiKey);
+    if (prevKey != sanitizedKey) {
+      await _secureKeys.writeGeminiApiKey(sanitizedKey);
     }
     await _storage.saveAiSettings(_aiSettings.toJson());
   }

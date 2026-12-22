@@ -79,6 +79,8 @@ class KoshiraVoiceService {
   Future<void> resume() => manager.resume();
   Future<void> stop() => manager.stop(clearQueue: true);
   Future<void> cancelAll() => manager.cancelAll();
+  Future<void> setLifecycleMuted(bool muted) => manager.setLifecycleMuted(muted);
+  bool get isLifecycleMuted => manager.isLifecycleMuted;
   Future<void> retryLast({
     KoshiraVoiceSettings? overrideSettings,
     String? overrideGeminiKey,

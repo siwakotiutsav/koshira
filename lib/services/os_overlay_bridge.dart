@@ -57,6 +57,16 @@ class OsOverlayBridge {
     } catch (_) {}
   }
 
+  /// Opens Android App Info (`ACTION_APPLICATION_DETAILS_SETTINGS`) so users
+  /// on Android 13+ can tap ⋮ → "Allow restricted settings" if Play Protect
+  /// blocks "Display over other apps".
+  static Future<void> openAppInfoSettings() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod<bool>('openAppInfoSettings');
+    } catch (_) {}
+  }
+
   static Future<bool> hasDetoxAccessPermission() async {
     if (kIsWeb) return false;
     try {

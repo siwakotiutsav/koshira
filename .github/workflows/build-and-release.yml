@@ -117,14 +117,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath release-artifacts/Koshira-Windows-x64.zip
-          & .\windows\installer\build-msix.ps1 -Arch x64 -Version 4.5.0.0 -ReleaseDir build/windows/x64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-x64.msix
+          & .\windows\installer\build-msix.ps1 -Arch x64 -Version 4.5.1.0 -ReleaseDir build/windows/x64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-x64.msix
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc /DArch=x64 /DAppVersion=4.5.0 "/DSourceDir=$PWD\build\windows\x64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
+          & $iscc /DArch=x64 /DAppVersion=4.5.1 "/DSourceDir=$PWD\build\windows\x64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: koshira-windows
@@ -176,14 +176,14 @@ jobs:
             throw "Expected native ARM64 output at build/windows/arm64/runner/Release"
           }
           Compress-Archive -Path build/windows/arm64/runner/Release/* -DestinationPath release-artifacts/Koshira-Windows-arm64.zip
-          & .\windows\installer\build-msix.ps1 -Arch arm64 -Version 4.5.0.0 -ReleaseDir build/windows/arm64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-arm64.msix
+          & .\windows\installer\build-msix.ps1 -Arch arm64 -Version 4.5.1.0 -ReleaseDir build/windows/arm64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-arm64.msix
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc /DArch=arm64 /DAppVersion=4.5.0 "/DSourceDir=$PWD\build\windows\arm64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
+          & $iscc /DArch=arm64 /DAppVersion=4.5.1 "/DSourceDir=$PWD\build\windows\arm64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: koshira-windows-arm64

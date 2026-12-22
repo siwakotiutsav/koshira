@@ -16,7 +16,6 @@ import 'updates_screen.dart';
 class DashboardScreen extends StatelessWidget {
   final VoidCallback? onJumpToTodo;
   final VoidCallback onJumpToCalendar;
-  final VoidCallback? onJumpToAi;
   final VoidCallback onJumpToFocus;
   final VoidCallback onJumpToAlarm;
   final VoidCallback? onJumpToSettings;
@@ -25,7 +24,6 @@ class DashboardScreen extends StatelessWidget {
     super.key,
     this.onJumpToTodo,
     required this.onJumpToCalendar,
-    this.onJumpToAi,
     required this.onJumpToFocus,
     required this.onJumpToAlarm,
     this.onJumpToSettings,
@@ -868,12 +866,11 @@ class DashboardScreen extends StatelessWidget {
                       label: const Text('Focus Timer'),
                       onPressed: onJumpToFocus,
                     ),
-                    if (onJumpToAi != null)
-                      ActionChip(
-                        avatar: const Icon(Icons.auto_awesome_rounded, size: 16),
-                        label: const Text('AI Assistant'),
-                        onPressed: onJumpToAi,
-                      ),
+                    ActionChip(
+                      avatar: const Icon(Icons.science_rounded, size: 16),
+                      label: const Text('Research & Detox'),
+                      onPressed: onJumpToFocus,
+                    ),
                     ActionChip(
                       avatar:
                           const Icon(Icons.notifications_outlined, size: 16),

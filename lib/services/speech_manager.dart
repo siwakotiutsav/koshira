@@ -39,6 +39,7 @@ class SpeechManager {
   bool _isProcessing = false;
   bool _isSpeaking = false;
   bool _isPaused = false;
+  bool _isLifecycleMuted = false;
   int _generation = 0;
 
   String _activeVoiceLabel = 'Device Voice';
@@ -55,6 +56,7 @@ class SpeechManager {
 
   bool get isSpeaking => _isSpeaking;
   bool get isPaused => _isPaused;
+  bool get isLifecycleMuted => _isLifecycleMuted;
   int get queuedCount => _queue.length;
   String get activeVoiceLabel => _activeVoiceLabel;
   String get lastUsedEngine => _lastUsedEngine;
@@ -229,12 +231,23 @@ class SpeechManager {
     } catch (_) {}
   }
 
+  /// Immediately mutes/stops all speech (FlutterTts + Gemini Live + WAV audio)
+  /// whenever Koshira is minimized, paused, inactive, hidden, or detached so
+  /// speech never continues or loops in the background.
+  Future<void> setLifecycleMuted(bool muted) async {
+    _isLifecycleMuted = muted;
+    if (muted) {
+      await stop(clearQueue: true);
+    }
+  }
+
   Future<void> play(
     String text,
     KoshiraVoiceSettings settings, {
     String geminiApiKey = '',
     String sourceTag = 'direct',
   }) async {
+    if (_isLifecycleMuted) return;
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
 
@@ -256,6 +269,7 @@ class SpeechManager {
     String geminiApiKey = '',
     String sourceTag = 'queued',
   }) async {
+    if (_isLifecycleMuted) return;
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
     if (_queue.isNotEmpty && _queue.last.text == cleaned) return;
@@ -384,15 +398,19 @@ class SpeechManager {
       return played || _generation != myGen;
     }
 
-    // Surface a clean notice before automatically falling back to Device Voice
-    _lastError = SpeechErrorState(
-      message: res.error ??
+    // Surface a clean, secret-masked notice before automatically falling back to Device Voice
+    final safeMsg = GeminiLiveService.sanitizeErrorMessage(
+      res.error ??
           'Gemini Live unavailable. Automatically switched to Device Voice.',
+      apiKey: req.geminiApiKey,
+    );
+    _lastError = SpeechErrorState(
+      message: safeMsg,
       failedText: req.text,
       voiceType: KoshiraVoiceType.geminiLiveByok,
       occurredAt: DateTime.now(),
     );
-    _lastDiagnostic = _lastError!.message;
+    _lastDiagnostic = safeMsg;
     onStateChanged?.call();
     return false;
   }

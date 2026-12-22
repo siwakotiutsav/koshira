@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/gemini_live_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import 'ai_assistant_screen.dart';
 
 /// Clear, concise BYOK setup card shared across AI & Voice settings.
 class GeminiByokGuideCard extends StatelessWidget {
@@ -81,6 +83,19 @@ class AiPreferencesScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   const GeminiByokGuideCard(),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AiAssistantScreen(),
+                        ),
+                      ),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                      label: const Text('Open Productivity Assistant'),
+                    ),
+                  ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<ExecutionPrivacyMode>(
                     initialValue: privacy,
@@ -215,7 +230,7 @@ class VoicePreferencesScreen extends StatelessWidget {
     final aura = context.aura;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Voice Settings')),
+      appBar: AppBar(title: const Text('Voice & Speech Settings')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -318,9 +333,12 @@ class VoicePreferencesScreen extends StatelessWidget {
                       key: const ValueKey('voice_gemini_key'),
                       initialValue: ai.geminiApiKey,
                       obscureText: true,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Gemini API Key (BYOK · Secure Storage)',
                         hintText: 'AIza...',
+                        helperText: ai.geminiApiKey.isNotEmpty
+                            ? 'Saved securely (${GeminiLiveService.maskApiKey(ai.geminiApiKey)}) · Trailing # and whitespace stripped automatically'
+                            : 'Paste your free Google AI Studio key (whitespace & trailing # cleaned automatically)',
                       ),
                       onChanged: (v) => provider.updateAiSettings(
                         ai.copyWith(geminiApiKey: v),
@@ -445,19 +463,13 @@ class VoicePreferencesScreen extends StatelessWidget {
                   ),
                   const Divider(),
                   Text(
-                    'Event-Driven Spoken Readouts (Off by Default · Never Auto-Speaks on Launch)',
+                    'What Koshira Is Allowed to Speak (All Off by Default · Auto-Stops on Minimize)',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: vp.speakAssistantReplies,
-                    onChanged: (v) => provider.updateVoicePrefs(
-                      vp.copyWith(speakAssistantReplies: v),
-                    ),
-                    title: const Text('AI Action Confirmations'),
-                    subtitle: const Text(
-                      'Speak Koshira productivity assistant confirmations aloud',
-                    ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Nothing speaks automatically out of the box. Enable only the specific spoken announcements you want.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -465,9 +477,20 @@ class VoicePreferencesScreen extends StatelessWidget {
                     onChanged: (v) => provider.updateVoicePrefs(
                       vp.copyWith(speakMorningBriefing: v),
                     ),
-                    title: const Text('Morning Briefings'),
+                    title: const Text('Morning Briefing'),
                     subtitle: const Text(
-                      'Read today\'s weather, meetings & tasks when alarm triggers',
+                      'Read today\'s weather, meetings & tasks when alarm triggers (Off by default)',
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: vp.speakResearchAnnouncements,
+                    onChanged: (v) => provider.updateVoicePrefs(
+                      vp.copyWith(speakResearchAnnouncements: v),
+                    ),
+                    title: const Text('Focus / Research Session Start & Prompts'),
+                    subtitle: const Text(
+                      'One-shot announcement when you start a session or break (Off by default)',
                     ),
                   ),
                   SwitchListTile(
@@ -476,9 +499,9 @@ class VoicePreferencesScreen extends StatelessWidget {
                     onChanged: (v) => provider.updateVoicePrefs(
                       vp.copyWith(speakTaskReminders: v),
                     ),
-                    title: const Text('Task Reminders'),
+                    title: const Text('Task / Reminder Announcements'),
                     subtitle: const Text(
-                      'Announce newly due tasks (never replays past-due reminders on launch)',
+                      'Announce newly due tasks & reminders only while active (Off by default)',
                     ),
                   ),
                   SwitchListTile(
@@ -489,18 +512,18 @@ class VoicePreferencesScreen extends StatelessWidget {
                     ),
                     title: const Text('Meeting Reminders'),
                     subtitle: const Text(
-                      'Announce upcoming Google & Outlook meetings',
+                      'Announce upcoming Google & Outlook meetings (Off by default)',
                     ),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    value: vp.speakResearchAnnouncements,
+                    value: vp.speakAssistantReplies,
                     onChanged: (v) => provider.updateVoicePrefs(
-                      vp.copyWith(speakResearchAnnouncements: v),
+                      vp.copyWith(speakAssistantReplies: v),
                     ),
-                    title: const Text('Research Mode Updates'),
+                    title: const Text('AI Action Confirmations'),
                     subtitle: const Text(
-                      'Announce session start & break reminders only on fresh actions',
+                      'Speak Koshira productivity assistant confirmations aloud (Off by default)',
                     ),
                   ),
                   SwitchListTile(
@@ -511,7 +534,7 @@ class VoicePreferencesScreen extends StatelessWidget {
                     ),
                     title: const Text('Detox Mode Alerts'),
                     subtitle: const Text(
-                      'Speak motivational reminder when a blocked app is opened',
+                      'Speak motivational reminder when a blocked app is opened (Off by default)',
                     ),
                   ),
                 ],

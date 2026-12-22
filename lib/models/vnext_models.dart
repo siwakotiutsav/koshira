@@ -470,16 +470,21 @@ class PendingAiAction {
 }
 
 class KoshiraVoiceSettings {
+  /// Bumped in v4.5.1 so upgrading users inherit quiet-by-default speech
+  /// toggles (nothing auto-speaks unless explicitly opted in).
+  static const int currentSpeechPolicyVersion = 2;
+
   final KoshiraVoiceType voiceType;
   final KoshiraVoiceChoice voiceChoice;
   final double speechRate; // 0.35..0.65 (flutter_tts scale)
-  final bool speakAssistantReplies; // AI Responses
-  final bool speakMorningBriefing; // Morning Briefings
-  final bool speakTaskReminders; // Task Reminders
-  final bool speakMeetingReminders; // Meeting Reminders
-  final bool speakResearchAnnouncements; // Research Mode Updates (explicit user actions only)
-  final bool speakDetoxMessages; // Detox Mode Messages (explicit block alerts only)
+  final bool speakAssistantReplies; // AI Responses (off by default)
+  final bool speakMorningBriefing; // Morning Briefings (off by default)
+  final bool speakTaskReminders; // Task Reminders (off by default)
+  final bool speakMeetingReminders; // Meeting Reminders (off by default)
+  final bool speakResearchAnnouncements; // Focus / Research Mode prompts (off by default)
+  final bool speakDetoxMessages; // Detox Mode Messages (off by default)
   final String assistantName; // Default: "Koshira"
+  final int speechPolicyVersion;
 
   const KoshiraVoiceSettings({
     this.voiceType = KoshiraVoiceType.deviceVoice,
@@ -492,6 +497,7 @@ class KoshiraVoiceSettings {
     this.speakResearchAnnouncements = false,
     this.speakDetoxMessages = false,
     this.assistantName = 'Koshira',
+    this.speechPolicyVersion = currentSpeechPolicyVersion,
   });
 
   /// Concise summary of the currently selected voice type.
@@ -513,6 +519,7 @@ class KoshiraVoiceSettings {
     bool? speakResearchAnnouncements,
     bool? speakDetoxMessages,
     String? assistantName,
+    int? speechPolicyVersion,
   }) =>
       KoshiraVoiceSettings(
         voiceType: voiceType ?? this.voiceType,
@@ -529,6 +536,7 @@ class KoshiraVoiceSettings {
             speakResearchAnnouncements ?? this.speakResearchAnnouncements,
         speakDetoxMessages: speakDetoxMessages ?? this.speakDetoxMessages,
         assistantName: assistantName ?? this.assistantName,
+        speechPolicyVersion: speechPolicyVersion ?? this.speechPolicyVersion,
       );
 
   Map<String, dynamic> toJson() => {
@@ -542,6 +550,7 @@ class KoshiraVoiceSettings {
         'speakResearchAnnouncements': speakResearchAnnouncements,
         'speakDetoxMessages': speakDetoxMessages,
         'assistantName': assistantName,
+        'speechPolicyVersion': speechPolicyVersion,
       };
 
   factory KoshiraVoiceSettings.fromJson(Map<String, dynamic> json) {
@@ -552,7 +561,10 @@ class KoshiraVoiceSettings {
       resolvedType = KoshiraVoiceType.geminiLiveByok;
     }
 
-    final legacyReminders = json['speakReminders'] as bool? ?? false;
+    // Migrate legacy prefs (< v4.5.1) to quiet-by-default so nothing auto-speaks
+    // until the user explicitly opts in under Settings -> Voice & Speech Settings.
+    final savedPolicyVersion = json['speechPolicyVersion'] as int? ?? 1;
+    final isQuietV2 = savedPolicyVersion >= currentSpeechPolicyVersion;
     return KoshiraVoiceSettings(
       voiceType: resolvedType,
       voiceChoice: KoshiraVoiceChoice.values.firstWhere(
@@ -560,16 +572,21 @@ class KoshiraVoiceSettings {
         orElse: () => KoshiraVoiceChoice.bestFemale,
       ),
       speechRate: (json['speechRate'] as num?)?.toDouble() ?? 0.48,
-      speakAssistantReplies: json['speakAssistantReplies'] as bool? ?? false,
-      speakMorningBriefing: json['speakMorningBriefing'] as bool? ?? false,
+      speakAssistantReplies:
+          isQuietV2 ? (json['speakAssistantReplies'] as bool? ?? false) : false,
+      speakMorningBriefing:
+          isQuietV2 ? (json['speakMorningBriefing'] as bool? ?? false) : false,
       speakTaskReminders:
-          json['speakTaskReminders'] as bool? ?? legacyReminders,
+          isQuietV2 ? (json['speakTaskReminders'] as bool? ?? false) : false,
       speakMeetingReminders:
-          json['speakMeetingReminders'] as bool? ?? legacyReminders,
-      speakResearchAnnouncements:
-          json['speakResearchAnnouncements'] as bool? ?? false,
-      speakDetoxMessages: json['speakDetoxMessages'] as bool? ?? false,
+          isQuietV2 ? (json['speakMeetingReminders'] as bool? ?? false) : false,
+      speakResearchAnnouncements: isQuietV2
+          ? (json['speakResearchAnnouncements'] as bool? ?? false)
+          : false,
+      speakDetoxMessages:
+          isQuietV2 ? (json['speakDetoxMessages'] as bool? ?? false) : false,
       assistantName: json['assistantName'] as String? ?? 'Koshira',
+      speechPolicyVersion: currentSpeechPolicyVersion,
     );
   }
 }

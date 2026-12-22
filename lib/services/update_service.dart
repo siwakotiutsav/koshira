@@ -175,6 +175,17 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '4.5.1',
+      date: '2026-12-22',
+      highlights: [
+        'Fixed Gemini Live WebSocket URI to use wss:// (default port 443, no :0) with the exact official GenerativeService.BidiGenerateContent endpoint, sanitized saved/connected API keys (trimming whitespace & stripping trailing # fragments), and masked API keys (...XXXX) out of all user-facing error banners.',
+        'Removed the AI tab from the bottom navigation bar and navigation rail, re-indexing Focus & Settings cleanly with clamped route guards and zero dead bottom-nav boilerplate.',
+        'Added graceful Android 13+ / Google Play Protect Restricted Setting fallback for the optional floating Research timer (one-tap Open App Info instructions + "Continue without floating timer" option backed by standard notification & in-app timer).',
+        'Improved UI responsiveness across phone, tablet, and desktop breakpoints by memoizing ThemeData, replacing broad Consumers with narrow Selectors in MaterialApp & HomeShell, caching tab screens, and adapting metric grids with LayoutBuilder.',
+        'Stopped unsolicited auto-speaking by default (migrating legacy prefs to all toggles off), added granular Voice & Speech Settings toggles, added one-shot session announcement guards, and immediately stopped FlutterTts + Gemini Live playback on AppLifecycleState paused/inactive/hidden/detached and Windows minimize.',
+      ],
+    ),
+    ChangelogEntry(
       version: '4.5.0',
       date: '2026-12-22',
       highlights: [

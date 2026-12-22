@@ -166,6 +166,10 @@ class KoshiraOverlayService : Service() {
     }
 
     private fun showOrUpdateTimerBubble(timeText: String, label: String) {
+        // Always update the standard ongoing notification with live countdown so
+        // Focus/Research Mode degrades gracefully when SYSTEM_ALERT_WINDOW is
+        // denied or restricted by Android 13+ / Google Play Protect.
+        ensureForeground("$label · $timeText")
         if (!canDrawOverlays()) return
         if (timerView != null) {
             timerTextView?.text = timeText

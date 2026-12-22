@@ -96,9 +96,9 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.record_voice_over_outlined),
-                  title: const Text('Voice Preferences'),
+                  title: const Text('Voice & Speech Settings'),
                   subtitle: Text(
-                    '${provider.voicePrefs.activeVoiceSummary} · Push-to-talk only',
+                    '${provider.voicePrefs.activeVoiceSummary} · Auto-stop on minimize',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.of(context).push(

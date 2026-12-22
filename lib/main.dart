@@ -69,30 +69,44 @@ class _AuraDayAppState extends State<AuraDayApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return ChangeNotifierProvider.value(
       value: _provider,
-      child: Consumer<AuraProvider>(
-        builder: (context, provider, _) {
-          final atmosphere = provider.activeAtmosphere;
+      child: Selector<
+          AuraProvider,
+          ({
+            ThemeMode themeMode,
+            AuraAtmosphere atmosphere,
+            bool isLoaded,
+            bool hasCompletedProductTour,
+            bool hasCompletedWelcome,
+          })>(
+        selector: (_, p) => (
+          themeMode: p.themeMode,
+          atmosphere: p.activeAtmosphere,
+          isLoaded: p.isLoaded,
+          hasCompletedProductTour: p.hasCompletedProductTour,
+          hasCompletedWelcome: p.hasCompletedWelcome,
+        ),
+        builder: (context, slice, _) {
           return MaterialApp(
             title: '${AppConfig.appName} — ${AppConfig.appTagline}',
             debugShowCheckedModeBanner: false,
-            themeMode: provider.themeMode,
+            themeMode: slice.themeMode,
             theme: AuraTheme.build(
               brightness: Brightness.light,
-              atmosphere: atmosphere,
+              atmosphere: slice.atmosphere,
               useGoogleFonts: widget.useGoogleFonts,
             ),
             darkTheme: AuraTheme.build(
               brightness: Brightness.dark,
-              atmosphere: atmosphere,
+              atmosphere: slice.atmosphere,
               useGoogleFonts: widget.useGoogleFonts,
             ),
-            home: !provider.isLoaded
+            home: !slice.isLoaded
                 ? const Scaffold(
                     body: Center(child: CircularProgressIndicator()),
                   )
-                : !provider.hasCompletedProductTour
+                : !slice.hasCompletedProductTour
                     ? const ProductTourScreen()
-                    : (!provider.hasCompletedWelcome
+                    : (!slice.hasCompletedWelcome
                         ? const WelcomeSignInScreen()
                         : const HomeShell()),
           );
