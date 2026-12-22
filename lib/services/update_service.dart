@@ -175,6 +175,15 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '4.6.2',
+      date: '2026-12-22',
+      highlights: [
+        'Converted GeminiLiveService into a managed singleton session that silently pre-warms the wss:// setup/setupComplete handshake once in the foreground (only when a valid API key is saved and at least one speech toggle is enabled) and reuses the open socket across utterances for near-instant voice playback.',
+        'Added automatic disconnected-state recovery on socket close/error, transparent reconnection on next foreground resume or speech trigger, and a fast 2-second first-audio timeout that falls back gracefully to Device Voice without hanging.',
+        'Strictly enforced WidgetsBindingObserver lifecycle cleanup: paused/inactive/hidden/detached immediately stop FlutterTts + audio playback and close the Gemini Live WebSocket; resumed silently pre-warms again if eligible while keeping all granular Voice & Speech toggles respected.',
+      ],
+    ),
+    ChangelogEntry(
       version: '4.6.0',
       date: '2026-12-22',
       highlights: [

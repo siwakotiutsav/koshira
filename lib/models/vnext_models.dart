@@ -508,6 +508,15 @@ class KoshiraVoiceSettings {
             'Gemini Live Voice (BYOK) · ${voiceChoice.label}',
       };
 
+  /// True when at least one spoken readout toggle is explicitly enabled by the user.
+  bool get hasAnySpeechToggleEnabled =>
+      speakMorningBriefing ||
+      speakResearchAnnouncements ||
+      speakTaskReminders ||
+      speakMeetingReminders ||
+      speakAssistantReplies ||
+      speakDetoxMessages;
+
   KoshiraVoiceSettings copyWith({
     KoshiraVoiceType? voiceType,
     KoshiraVoiceChoice? voiceChoice,

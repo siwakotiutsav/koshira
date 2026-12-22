@@ -17,6 +17,7 @@ import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
 import 'package:auraday/services/productivity_command_engine.dart';
 import 'package:auraday/services/reminder_service.dart';
+import 'package:auraday/services/speech_manager.dart';
 import 'package:auraday/services/update_service.dart';
 import 'package:auraday/services/weather_service.dart';
 import 'package:auraday/state/aura_provider.dart';
@@ -427,6 +428,176 @@ END:VCALENDAR''';
         expect(resNoAudio.error, contains('Upstream audio stream empty'));
       } finally {
         await serverNoAudio.close(force: true);
+      }
+    });
+
+    test('v4.6.2 Managed Gemini Live session reuses single pre-warmed socket, auto-reconnects after idle close, enforces 2s first-audio timeout & respects toggle/lifecycle gating', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. Single persistent pre-warmed socket reused across 3 consecutive utterances + auto-reconnect after server drop
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      int connectCount = 0;
+      int setupCount = 0;
+      int clientContentCount = 0;
+      WebSocket? latestServerSocket;
+
+      server.listen((req) async {
+        connectCount++;
+        final ws = await WebSocketTransformer.upgrade(req);
+        latestServerSocket = ws;
+        ws.listen((data) {
+          final frame = jsonDecode(data as String) as Map<String, dynamic>;
+          if (frame.containsKey('setup')) {
+            setupCount++;
+            ws.add(jsonEncode({'setupComplete': {}}));
+          } else if (frame.containsKey('clientContent')) {
+            clientContentCount++;
+            final fakePcm = Uint8List.fromList(List<int>.filled(320, 9));
+            ws.add(jsonEncode({
+              'serverContent': {
+                'modelTurn': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/pcm;rate=24000',
+                        'data': base64Encode(fakePcm),
+                      },
+                    },
+                  ],
+                },
+                'turnComplete': true,
+              },
+            }));
+          }
+        });
+      });
+
+      final svc = GeminiLiveService(
+        socketConnector: (_) =>
+            WebSocket.connect('ws://127.0.0.1:${server.port}'),
+      );
+      final mgr = SpeechManager(geminiLive: svc);
+
+      try {
+        // Eligibility gate: ALL speech toggles OFF -> must NOT open socket on prewarm!
+        const quietSettings = KoshiraVoiceSettings(
+          voiceType: KoshiraVoiceType.geminiLiveByok,
+        );
+        expect(quietSettings.hasAnySpeechToggleEnabled, isFalse);
+        final skipped = await mgr.prewarmGeminiLiveIfEligible(
+          quietSettings,
+          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
+        );
+        expect(skipped, isFalse);
+        expect(connectCount, 0);
+        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
+
+        // Enable one toggle -> pre-warms cleanly in foreground (1 connection, 1 setup)
+        final enabledSettings = quietSettings.copyWith(
+          speakMorningBriefing: true,
+        );
+        expect(enabledSettings.hasAnySpeechToggleEnabled, isTrue);
+        final warmed = await mgr.prewarmGeminiLiveIfEligible(
+          enabledSettings,
+          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
+        );
+        expect(warmed, isTrue);
+        expect(svc.isReady, isTrue);
+        expect(connectCount, 1);
+        expect(setupCount, 1);
+
+        // Reuse the SAME open socket across 3 consecutive utterances (zero reconnects!)
+        for (final prompt in const [
+          'Preview Voice utterance',
+          'Morning Briefing summary',
+          'Research session prompt',
+        ]) {
+          final res = await svc.synthesizeSpeechTurn(
+            apiKey: 'AIzaSyFakeKeyForTest4620',
+            textToSpeak: prompt,
+            voiceChoice: KoshiraVoiceChoice.bestFemale,
+          );
+          expect(res.success, isTrue);
+          expect(res.audioWavPath, isNotNull);
+          final f = File(res.audioWavPath!);
+          if (f.existsSync()) f.deleteSync();
+        }
+        expect(connectCount, 1);
+        expect(setupCount, 1);
+        expect(clientContentCount, 3);
+        expect(svc.isReady, isTrue);
+
+        // Simulate idle/server drop -> resets state to disconnected & transparently reconnects on next call
+        await latestServerSocket?.close(1001, 'Idle timeout');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
+
+        final reconnectedRes = await svc.synthesizeSpeechTurn(
+          apiKey: 'AIzaSyFakeKeyForTest4620',
+          textToSpeak: 'After idle reconnect',
+          voiceChoice: KoshiraVoiceChoice.bestFemale,
+        );
+        expect(reconnectedRes.success, isTrue);
+        expect(connectCount, 2);
+        expect(setupCount, 2);
+        if (reconnectedRes.audioWavPath != null) {
+          final f = File(reconnectedRes.audioWavPath!);
+          if (f.existsSync()) f.deleteSync();
+        }
+
+        // Lifecycle pause/minimize -> immediately closes WebSocket & mutes
+        await mgr.setLifecycleMuted(true);
+        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
+        expect(svc.isReady, isFalse);
+
+        // Lifecycle resume -> silently re-prewarms socket without speaking
+        await mgr.setLifecycleMuted(false);
+        final rewarmed = await mgr.prewarmGeminiLiveIfEligible(
+          enabledSettings,
+          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
+        );
+        expect(rewarmed, isTrue);
+        expect(svc.isReady, isTrue);
+        expect(connectCount, 3);
+        expect(mgr.lastSpokenText, isEmpty);
+      } finally {
+        await svc.closeSession();
+        await server.close(force: true);
+      }
+
+      // 2. Fast first-audio timeout (~250ms in test, 2000ms default in prod) falls back quickly without hanging
+      final stallServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      stallServer.listen((req) async {
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.listen((data) {
+          final frame = jsonDecode(data as String) as Map<String, dynamic>;
+          if (frame.containsKey('setup')) {
+            ws.add(jsonEncode({'setupComplete': {}}));
+          }
+          // Intentionally never send audio on clientContent to simulate cold/stalled socket
+        });
+      });
+
+      final fastTimeoutSvc = GeminiLiveService(
+        socketConnector: (_) =>
+            WebSocket.connect('ws://127.0.0.1:${stallServer.port}'),
+        firstAudioTimeout: const Duration(milliseconds: 250),
+      );
+      try {
+        final sw = Stopwatch()..start();
+        final stallRes = await fastTimeoutSvc.synthesizeSpeechTurn(
+          apiKey: 'AIzaSyFakeKeyForTest4620',
+          textToSpeak: 'Stalled socket test',
+          voiceChoice: KoshiraVoiceChoice.bestFemale,
+        );
+        sw.stop();
+        expect(stallRes.success, isFalse);
+        expect(stallRes.error, contains('timed out waiting for first audio'));
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+        expect(fastTimeoutSvc.sessionState, GeminiLiveSessionState.disconnected);
+      } finally {
+        await fastTimeoutSvc.closeSession();
+        await stallServer.close(force: true);
       }
     });
   });

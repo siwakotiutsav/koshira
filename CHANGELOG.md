@@ -2,6 +2,12 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [4.6.2] - 2026-12-22
+### Managed Pre-Warmed Gemini Live Session, Fast First-Audio Fallback & Strict Lifecycle Cleanup
+- **Singleton / Managed Persistent Gemini Live Session:** Pre-warms the `wss://` WebSocket and completes `setup` (`models/gemini-live-1`, `responseModalities: ["AUDIO"]`) → `setupComplete` once in the foreground (strictly gated on having a valid saved API key AND at least one Voice & Speech toggle enabled to respect Free Tier quota). Reuses the already-open session across Preview Voice, Morning Briefing, and Focus/Research prompts for near-instant speech start.
+- **Clean Idle/Error Auto-Reconnect & 2-Second First-Audio Timeout:** Listens for socket close/error events to immediately reset to `disconnected`, reconnects transparently on the next foreground resume or speech trigger without blocking the UI, and enforces a fast 2-second first-audio timeout so cold sockets or HTTP 429 fall back cleanly to Device Voice without hanging.
+- **Strict Lifecycle Teardown & Silent Foreground Resume:** `AppLifecycleState.paused`, `inactive`, `hidden`, `detached`, and Windows minimize immediately stop `flutterTts`, stop audio playback, and close the Gemini Live WebSocket. `AppLifecycleState.resumed` silently pre-warms the socket again if eligible — never auto-speaking unless the user's specific Voice & Speech toggle is enabled.
+
 ## [4.6.0] - 2026-12-22
 ### Gemini Live WebSocket Diagnostics (`gemini-live-1`, `setupComplete` Gate & Close/Error Telemetry)
 - **Exact WebSocket Diagnostics on No-Audio / Failure:** Logs and surfaces exact WebSocket `closeCode`, `closeReason`, and any raw JSON error / `goAway` frame returned by `BidiGenerateContent` (all secret-masked and selectable in **Settings → Voice & Speech Settings**) instead of a generic `"Gemini Live returned no audio"` message.

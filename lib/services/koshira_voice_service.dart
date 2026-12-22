@@ -81,6 +81,14 @@ class KoshiraVoiceService {
   Future<void> cancelAll() => manager.cancelAll();
   Future<void> setLifecycleMuted(bool muted) => manager.setLifecycleMuted(muted);
   bool get isLifecycleMuted => manager.isLifecycleMuted;
+  Future<bool> prewarmGeminiLiveIfEligible(
+    KoshiraVoiceSettings settings, {
+    required String geminiApiKey,
+  }) =>
+      manager.prewarmGeminiLiveIfEligible(
+        settings,
+        geminiApiKey: geminiApiKey,
+      );
   Future<void> retryLast({
     KoshiraVoiceSettings? overrideSettings,
     String? overrideGeminiKey,

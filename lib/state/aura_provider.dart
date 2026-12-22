@@ -390,6 +390,18 @@ class AuraProvider extends ChangeNotifier {
     if (_userProfile.isSignedIn && _autoCloudSync) {
       unawaited(syncCloudNow(silent: true));
     }
+
+    // Silently pre-warm Gemini Live WebSocket in the foreground ONLY if the
+    // user selected Gemini Live, saved a valid key, and enabled at least one toggle.
+    unawaited(_syncGeminiLivePrewarm());
+  }
+
+  Future<void> _syncGeminiLivePrewarm() async {
+    if (_isHydrating || !_isLoaded || _isAppBackgrounded) return;
+    await voiceService.prewarmGeminiLiveIfEligible(
+      _voicePrefs,
+      geminiApiKey: _aiSettings.geminiApiKey,
+    );
   }
 
   String _formatTimerMMSS(int totalSeconds) {
@@ -433,13 +445,15 @@ class AuraProvider extends ChangeNotifier {
     } else {
       unawaited(voiceService.setLifecycleMuted(false));
       unawaited(OsOverlayBridge.hideFloatingTimer());
+      unawaited(_syncGeminiLivePrewarm());
     }
     notifyListeners();
   }
 
   /// Coordinates OS lifecycle transitions (Android/iOS backgrounding & Windows minimize).
-  /// Immediately stops FlutterTts & disconnects Gemini Live on pause/inactive/hidden/detach,
-  /// and strictly NEVER auto-speaks on resume or lifecycle transitions.
+  /// Immediately stops FlutterTts, stops audio playback & closes Gemini Live WebSocket on
+  /// pause/inactive/hidden/detach; silently pre-warms again on resume if enabled
+  /// (and strictly NEVER auto-speaks on resume).
   Future<void> handleAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.detached) {
       await voiceService.setLifecycleMuted(true);
@@ -457,6 +471,7 @@ class AuraProvider extends ChangeNotifier {
     } else if (state == AppLifecycleState.resumed) {
       await voiceService.setLifecycleMuted(false);
       _handleOsBackgroundChanged(false);
+      unawaited(_syncGeminiLivePrewarm());
     }
   }
 
@@ -1295,6 +1310,7 @@ class AuraProvider extends ChangeNotifier {
     _voicePrefs = next;
     notifyListeners();
     await _storage.saveKoshiraVoice(_voicePrefs.toJson());
+    unawaited(_syncGeminiLivePrewarm());
   }
 
   Future<void> setVoiceType(KoshiraVoiceType type) async {
@@ -3338,6 +3354,7 @@ class AuraProvider extends ChangeNotifier {
       await _secureKeys.writeGeminiApiKey(sanitizedKey);
     }
     await _storage.saveAiSettings(_aiSettings.toJson());
+    unawaited(_syncGeminiLivePrewarm());
   }
 
   Future<AiAssistantResponse> runAiAction(

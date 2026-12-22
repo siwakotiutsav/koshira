@@ -32,7 +32,10 @@ class SpeechRequest {
 ///   or startup auto-speech.
 class SpeechManager {
   final FlutterTts _deviceTts = FlutterTts();
-  final GeminiLiveService geminiLive = GeminiLiveService();
+  final GeminiLiveService geminiLive;
+
+  SpeechManager({GeminiLiveService? geminiLive})
+      : geminiLive = geminiLive ?? GeminiLiveService.shared;
 
   final Queue<SpeechRequest> _queue = Queue<SpeechRequest>();
   bool _deviceTtsInitialized = false;
@@ -231,14 +234,42 @@ class SpeechManager {
     } catch (_) {}
   }
 
-  /// Immediately mutes/stops all speech (FlutterTts + Gemini Live + WAV audio)
-  /// whenever Koshira is minimized, paused, inactive, hidden, or detached so
-  /// speech never continues or loops in the background.
+  /// Immediately mutes/stops all speech (FlutterTts + audio player + Gemini Live WebSocket)
+  /// whenever Koshira is minimized, paused, inactive, hidden, or detached.
   Future<void> setLifecycleMuted(bool muted) async {
     _isLifecycleMuted = muted;
     if (muted) {
-      await stop(clearQueue: true);
+      await stop(clearQueue: true, closePersistentSession: true);
     }
+  }
+
+  /// Silently pre-warms the managed Gemini Live WebSocket in the foreground
+  /// ONLY when Gemini Live is selected, a valid key is saved, and at least one
+  /// speech toggle is enabled. Closes any open socket if no longer eligible.
+  Future<bool> prewarmGeminiLiveIfEligible(
+    KoshiraVoiceSettings settings, {
+    required String geminiApiKey,
+  }) async {
+    final cleanKey = GeminiLiveService.sanitizeApiKey(geminiApiKey);
+    final eligible = !_isLifecycleMuted &&
+        settings.voiceType.isGeminiLive &&
+        cleanKey.isNotEmpty &&
+        settings.hasAnySpeechToggleEnabled;
+    if (!eligible) {
+      if (geminiLive.isSessionActive) {
+        await geminiLive.closeSession();
+      }
+      return false;
+    }
+    final ok = await geminiLive.prewarm(
+      apiKey: cleanKey,
+      voiceChoice: settings.voiceChoice,
+    );
+    if (ok) {
+      _lastDiagnostic = 'Gemini Live pre-warmed & ready (instant speech)';
+      onStateChanged?.call();
+    }
+    return ok;
   }
 
   Future<void> play(
@@ -251,7 +282,7 @@ class SpeechManager {
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
 
-    await cancelAll();
+    await stop(clearQueue: true, closePersistentSession: false);
     _queue.add(
       SpeechRequest(
         text: cleaned,
@@ -302,14 +333,21 @@ class SpeechManager {
     onStateChanged?.call();
   }
 
-  Future<void> stop({bool clearQueue = true}) async {
+  Future<void> stop({
+    bool clearQueue = true,
+    bool closePersistentSession = false,
+  }) async {
     _generation++;
     _isPaused = false;
     if (clearQueue) _queue.clear();
     if (_deviceSpeechCompleter != null && !_deviceSpeechCompleter!.isCompleted) {
       _deviceSpeechCompleter!.complete();
     }
-    await geminiLive.closeSession();
+    if (closePersistentSession) {
+      await geminiLive.closeSession();
+    } else {
+      await geminiLive.cancelActiveTurn();
+    }
     await DeviceBridge.stopWavFile();
     try {
       await _deviceTts.stop();
@@ -318,7 +356,8 @@ class SpeechManager {
     onStateChanged?.call();
   }
 
-  Future<void> cancelAll() => stop(clearQueue: true);
+  Future<void> cancelAll() =>
+      stop(clearQueue: true, closePersistentSession: true);
 
   Future<void> retryLast({
     KoshiraVoiceSettings? overrideSettings,
@@ -374,7 +413,9 @@ class SpeechManager {
 
   Future<bool> _speakWithGeminiLive(SpeechRequest req, int myGen) async {
     _activeVoiceLabel = 'Gemini Live (${req.settings.voiceChoice.label})';
-    _lastDiagnostic = 'Connecting to Gemini Multimodal Live API...';
+    _lastDiagnostic = geminiLive.isReady
+        ? 'Streaming via warm Gemini Live session...'
+        : 'Connecting to Gemini Multimodal Live API...';
     onStateChanged?.call();
 
     final res = await geminiLive.synthesizeSpeechTurn(
