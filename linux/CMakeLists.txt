@@ -74,6 +74,12 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Third-party nlohmann/json.hpp in flutter_secure_storage_linux triggers Clang 20+
+# -Wdeprecated-literal-operator under -Werror; relax -Werror strictly on that plugin.
+if(TARGET flutter_secure_storage_linux_plugin)
+  target_compile_options(flutter_secure_storage_linux_plugin PRIVATE -Wno-error)
+endif()
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
