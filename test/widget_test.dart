@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
@@ -276,6 +277,157 @@ END:VCALENDAR''';
       expect(provider.isSpeaking, isFalse);
       expect(provider.queuedSpeechCount, 0);
       provider.dispose();
+    });
+
+    test('v4.6.0 Gemini Live sends models/gemini-live-1 + AUDIO modality, waits for setupComplete, and surfaces closeCode/closeReason/rawErrorFrame', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. Verify setup payload contract directly
+      final payload = GeminiLiveService.buildSetupPayload(
+        voiceChoice: KoshiraVoiceChoice.bestFemale,
+        systemInstruction: 'Read clearly.',
+      );
+      final setup = payload['setup'] as Map<String, dynamic>;
+      expect(setup['model'], 'models/gemini-live-1');
+      final genCfg = setup['generationConfig'] as Map<String, dynamic>;
+      expect(genCfg['responseModalities'], ['AUDIO']);
+
+      // 2. Local WebSocket server: rejects setup with raw JSON error + closeCode 1008 + closeReason
+      final serverReject = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var rejectClientContentReceived = false;
+      Map<String, dynamic>? receivedSetup;
+      serverReject.listen((req) async {
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.listen((data) async {
+          final frame = jsonDecode(data as String) as Map<String, dynamic>;
+          if (frame.containsKey('setup')) {
+            receivedSetup = frame['setup'] as Map<String, dynamic>;
+            ws.add(jsonEncode({
+              'error': {'code': 400, 'message': 'Model access denied for key'},
+            }));
+            await ws.close(1008, 'Model policy rejected');
+          } else if (frame.containsKey('clientContent')) {
+            rejectClientContentReceived = true;
+          }
+        });
+      });
+
+      try {
+        final svcReject = GeminiLiveService(
+          socketConnector: (_) =>
+              WebSocket.connect('ws://127.0.0.1:${serverReject.port}'),
+        );
+        final resReject = await svcReject.synthesizeSpeechTurn(
+          apiKey: 'AIzaSyFakeKeyForTest9999',
+          textToSpeak: 'Preview voice test',
+          voiceChoice: KoshiraVoiceChoice.bestFemale,
+        );
+        expect(receivedSetup?['model'], 'models/gemini-live-1');
+        expect(
+          (receivedSetup?['generationConfig'] as Map?)?['responseModalities'],
+          ['AUDIO'],
+        );
+        expect(rejectClientContentReceived, isFalse);
+        expect(resReject.success, isFalse);
+        expect(resReject.closeCode, 1008);
+        expect(resReject.closeReason, 'Model policy rejected');
+        expect(resReject.rawErrorFrame, contains('Model access denied'));
+        expect(resReject.error, contains('closeCode=1008'));
+        expect(resReject.error, contains('Model policy rejected'));
+        expect(resReject.error, contains('Model access denied'));
+        expect(resReject.error!.contains('AIzaSyFakeKeyForTest9999'), isFalse);
+      } finally {
+        await serverReject.close(force: true);
+      }
+
+      // 3. Local WebSocket server: enforces setupComplete BEFORE clientContent, returns audio + turnComplete
+      final serverOk = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var sentSetupComplete = false;
+      var clientContentArrivedBeforeSetup = false;
+      serverOk.listen((req) async {
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.listen((data) async {
+          final frame = jsonDecode(data as String) as Map<String, dynamic>;
+          if (frame.containsKey('setup')) {
+            await Future<void>.delayed(const Duration(milliseconds: 60));
+            sentSetupComplete = true;
+            ws.add(jsonEncode({'setupComplete': {}}));
+          } else if (frame.containsKey('clientContent')) {
+            if (!sentSetupComplete) {
+              clientContentArrivedBeforeSetup = true;
+            }
+            final fakePcm = Uint8List.fromList(List<int>.filled(320, 7));
+            ws.add(jsonEncode({
+              'serverContent': {
+                'modelTurn': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/pcm;rate=24000',
+                        'data': base64Encode(fakePcm),
+                      },
+                    },
+                  ],
+                },
+                'turnComplete': true,
+              },
+            }));
+          }
+        });
+      });
+
+      try {
+        final svcOk = GeminiLiveService(
+          socketConnector: (_) =>
+              WebSocket.connect('ws://127.0.0.1:${serverOk.port}'),
+        );
+        final resOk = await svcOk.synthesizeSpeechTurn(
+          apiKey: 'AIzaSyFakeKeyForTest9999',
+          textToSpeak: 'Hello from Koshira',
+          voiceChoice: KoshiraVoiceChoice.bestMale,
+        );
+        expect(clientContentArrivedBeforeSetup, isFalse);
+        expect(resOk.success, isTrue);
+        expect(resOk.audioWavPath, isNotNull);
+        final f = File(resOk.audioWavPath!);
+        expect(f.existsSync(), isTrue);
+        if (f.existsSync()) f.deleteSync();
+      } finally {
+        await serverOk.close(force: true);
+      }
+
+      // 4. Local WebSocket server: setupComplete succeeds, then closes with 1011 & reason without audio
+      final serverNoAudio = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      serverNoAudio.listen((req) async {
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.listen((data) async {
+          final frame = jsonDecode(data as String) as Map<String, dynamic>;
+          if (frame.containsKey('setup')) {
+            ws.add(jsonEncode({'setupComplete': {}}));
+          } else if (frame.containsKey('clientContent')) {
+            await ws.close(1011, 'Upstream audio stream empty');
+          }
+        });
+      });
+
+      try {
+        final svcNoAudio = GeminiLiveService(
+          socketConnector: (_) =>
+              WebSocket.connect('ws://127.0.0.1:${serverNoAudio.port}'),
+        );
+        final resNoAudio = await svcNoAudio.synthesizeSpeechTurn(
+          apiKey: 'AIzaSyFakeKeyForTest9999',
+          textToSpeak: 'Test no audio close',
+          voiceChoice: KoshiraVoiceChoice.bestFemale,
+        );
+        expect(resNoAudio.success, isFalse);
+        expect(resNoAudio.closeCode, 1011);
+        expect(resNoAudio.closeReason, 'Upstream audio stream empty');
+        expect(resNoAudio.error, contains('closeCode=1011'));
+        expect(resNoAudio.error, contains('Upstream audio stream empty'));
+      } finally {
+        await serverNoAudio.close(force: true);
+      }
     });
   });
 

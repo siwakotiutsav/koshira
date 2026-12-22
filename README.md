@@ -62,6 +62,6 @@ flutter run
 
 To automatically build and publish a new release on GitHub:
 ```bash
-git tag v4.5.1
-git push origin v4.5.1
+git tag v4.6.0
+git push origin v4.6.0
 ```

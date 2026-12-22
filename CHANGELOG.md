@@ -2,6 +2,12 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [4.6.0] - 2026-12-22
+### Gemini Live WebSocket Diagnostics (`gemini-live-1`, `setupComplete` Gate & Close/Error Telemetry)
+- **Exact WebSocket Diagnostics on No-Audio / Failure:** Logs and surfaces exact WebSocket `closeCode`, `closeReason`, and any raw JSON error / `goAway` frame returned by `BidiGenerateContent` (all secret-masked and selectable in **Settings → Voice & Speech Settings**) instead of a generic `"Gemini Live returned no audio"` message.
+- **`models/gemini-live-1` Setup Verification:** Updated `GeminiLiveService.defaultLiveModel` to `gemini-live-1`, sending `"model": "models/gemini-live-1"` and `"generationConfig": { "responseModalities": ["AUDIO"], ... }` via `GeminiLiveService.buildSetupPayload(...)`.
+- **Strict `setupComplete` & `turnComplete` Protocol Gating:** Client strictly waits for a server `setupComplete` frame before transmitting `clientContent` prompt text; if the socket closes or emits a JSON error frame prior to `setupComplete`, `clientContent` is never sent and Device Voice fallback triggers cleanly with exact close/error details.
+
 ## [4.5.1] - 2026-12-22
 ### Gemini Live WebSocket Fix, Streamlined Navigation, Graceful Android 13+ Overlay Fallback, Responsiveness & Quiet-by-Default Voice
 - **Fixed Gemini Live WebSocket Endpoint & API Key Sanitization:** Corrected the WebSocket endpoint to `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=<CLEAN_KEY>` using `Uri(scheme: 'wss', ...)` (default WSS port 443, never `https://` or `:0`). Added `GeminiLiveService.sanitizeApiKey` on both save and connect (trims whitespace/quotes and strips trailing `#` or URL fragments) and `maskApiKey` / `sanitizeErrorMessage` so raw keys are never exposed in UI banners or logs.

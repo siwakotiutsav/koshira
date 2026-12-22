@@ -411,7 +411,7 @@ class VoicePreferencesScreen extends StatelessWidget {
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(
+                            child: SelectableText(
                               provider.lastSpeechError!.message,
                               style: const TextStyle(fontSize: 12.5),
                             ),

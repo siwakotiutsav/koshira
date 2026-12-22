@@ -175,6 +175,15 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '4.6.0',
+      date: '2026-12-22',
+      highlights: [
+        'Updated Gemini Live WebSocket setup to use models/gemini-live-1 with generationConfig.responseModalities: ["AUDIO"].',
+        'Logged and surfaced exact WebSocket closeCode, closeReason, and any raw JSON error frames returned by BidiGenerateContent whenever no audio is received (selectable in Voice & Speech Settings).',
+        'Enforced strict setupComplete gating before sending clientContent prompts so Device Voice fallback occurs only after turnComplete or an actual server error/close frame.',
+      ],
+    ),
+    ChangelogEntry(
       version: '4.5.1',
       date: '2026-12-22',
       highlights: [

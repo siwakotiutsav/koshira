@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'device_bridge.dart';
 import 'mic_capture.dart';
@@ -11,6 +12,9 @@ class GeminiLiveResponse {
   final String transcript;
   final String? audioWavPath;
   final bool isQuotaExceeded;
+  final int? closeCode;
+  final String? closeReason;
+  final String? rawErrorFrame;
   final String? error;
 
   const GeminiLiveResponse({
@@ -18,6 +22,9 @@ class GeminiLiveResponse {
     this.transcript = '',
     this.audioWavPath,
     this.isQuotaExceeded = false,
+    this.closeCode,
+    this.closeReason,
+    this.rawErrorFrame,
     this.error,
   });
 }
@@ -25,17 +32,27 @@ class GeminiLiveResponse {
 /// Gemini Multimodal Live API WebSocket client (strictly BYOK, push-to-talk /
 /// active session only — NEVER runs always-on wake-word mic listening).
 ///
-/// Connects directly to Google's BidiGenerateContent WebSocket endpoint with
-/// the user's own API key from [SecureKeyStorage], streams 16 kHz PCM audio
-/// during an active push-to-talk turn (or sends a text turn for natural speech
-/// readout), collects returned 24 kHz PCM audio + text, wraps it in a WAV file
-/// for native playback, and cleanly surfaces HTTP 429 / connection errors so
-/// [SpeechManager] can automatically fall back to Device Voice.
+/// Connects directly to Google's `GenerativeService.BidiGenerateContent`
+/// WebSocket endpoint using `models/gemini-live-1`, waits strictly for
+/// `setupComplete` before sending prompt text or audio, collects returned
+/// 24 kHz PCM audio until `turnComplete` (or an actual error/close frame),
+/// wraps audio in WAV for native playback, and logs + surfaces exact WebSocket
+/// `closeCode`, `closeReason`, and raw JSON error frames on failure so
+/// [SpeechManager] falls back cleanly to Device Voice.
 class GeminiLiveService {
-  static const String defaultLiveModel = 'gemini-2.0-flash-exp';
+  static const String defaultLiveModel = 'gemini-live-1';
   static const String _wsHost = 'generativelanguage.googleapis.com';
   static const String _wsPath =
       '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+  /// Optional test hook to override WebSocket creation (defaults to
+  /// `WebSocket.connect(uri.toString())`).
+  final Future<WebSocket> Function(Uri uri) _socketConnector;
+
+  GeminiLiveService({
+    Future<WebSocket> Function(Uri uri)? socketConnector,
+  }) : _socketConnector =
+            socketConnector ?? ((uri) => WebSocket.connect(uri.toString()));
 
   /// Sanitizes a user-supplied Gemini API key on save and before connecting:
   /// trims whitespace/quotes/newlines and strips any trailing `#` or accidental
@@ -43,12 +60,10 @@ class GeminiLiveService {
   static String sanitizeApiKey(String raw) {
     var cleaned = raw.trim();
     if (cleaned.isEmpty) return '';
-    // Strip any URL fragment (e.g. accidental trailing "#" or "#section")
     final hashIdx = cleaned.indexOf('#');
     if (hashIdx >= 0) {
       cleaned = cleaned.substring(0, hashIdx);
     }
-    // Strip surrounding quotes and any embedded whitespace/control chars
     cleaned = cleaned
         .replaceAll('"', '')
         .replaceAll("'", '')
@@ -100,6 +115,74 @@ class GeminiLiveService {
     );
   }
 
+  /// Builds the initial `BidiGenerateContent` setup frame with:
+  /// - `"model": "models/gemini-live-1"` (by default)
+  /// - `"generationConfig": { "responseModalities": ["AUDIO"], ... }`
+  static Map<String, dynamic> buildSetupPayload({
+    String model = defaultLiveModel,
+    required KoshiraVoiceChoice voiceChoice,
+    required String systemInstruction,
+  }) {
+    final normalizedModel =
+        model.startsWith('models/') ? model : 'models/$model';
+    final voiceName =
+        voiceChoice == KoshiraVoiceChoice.bestMale ? 'Charon' : 'Aoede';
+    return {
+      'setup': {
+        'model': normalizedModel,
+        'generationConfig': {
+          'responseModalities': ['AUDIO'],
+          'speechConfig': {
+            'voiceConfig': {
+              'prebuiltVoiceConfig': {'voiceName': voiceName},
+            },
+          },
+        },
+        'systemInstruction': {
+          'parts': [
+            {'text': systemInstruction},
+          ],
+        },
+      },
+    };
+  }
+
+  static String formatDiagnosticDetail({
+    required String stage,
+    int? closeCode,
+    String? closeReason,
+    String? rawErrorFrame,
+    bool receivedSetupComplete = false,
+    bool receivedTurnComplete = false,
+    String apiKey = '',
+  }) {
+    final parts = <String>[];
+    if (closeCode != null) {
+      parts.add('closeCode=$closeCode');
+    }
+    if (closeReason != null && closeReason.trim().isNotEmpty) {
+      parts.add(
+        'closeReason="${sanitizeErrorMessage(closeReason.trim(), apiKey: apiKey)}"',
+      );
+    }
+    if (rawErrorFrame != null && rawErrorFrame.trim().isNotEmpty) {
+      final cleanedFrame = sanitizeErrorMessage(
+        rawErrorFrame.trim(),
+        apiKey: apiKey,
+      );
+      final compact = cleanedFrame.length > 320
+          ? '${cleanedFrame.substring(0, 320)}...'
+          : cleanedFrame;
+      parts.add('errorFrame=$compact');
+    }
+    if (parts.isEmpty) {
+      parts.add(
+        'setupComplete=$receivedSetupComplete, turnComplete=$receivedTurnComplete',
+      );
+    }
+    return 'Gemini Live $stage (${parts.join(' · ')}). Automatically using Device Voice.';
+  }
+
   final MicCaptureService _mic = MicCaptureService();
   WebSocket? _activeSocket;
   StreamSubscription<MicAudioFrame>? _micSub;
@@ -119,22 +202,18 @@ class GeminiLiveService {
     final blockAlign = channels * (bitsPerSample ~/ 8);
     final dataSize = pcmBytes.length;
     final header = ByteData(44);
-    // "RIFF"
-    header.setUint32(0, 0x52494646, Endian.big);
+    header.setUint32(0, 0x52494646, Endian.big); // "RIFF"
     header.setUint32(4, 36 + dataSize, Endian.little);
-    // "WAVE"
-    header.setUint32(8, 0x57415645, Endian.big);
-    // "fmt "
-    header.setUint32(12, 0x666D7420, Endian.big);
-    header.setUint32(16, 16, Endian.little); // PCM chunk size
-    header.setUint16(20, 1, Endian.little); // PCM format
+    header.setUint32(8, 0x57415645, Endian.big); // "WAVE"
+    header.setUint32(12, 0x666D7420, Endian.big); // "fmt "
+    header.setUint32(16, 16, Endian.little);
+    header.setUint16(20, 1, Endian.little);
     header.setUint16(22, channels, Endian.little);
     header.setUint32(24, sampleRate, Endian.little);
     header.setUint32(28, byteRate, Endian.little);
     header.setUint16(32, blockAlign, Endian.little);
     header.setUint16(34, bitsPerSample, Endian.little);
-    // "data"
-    header.setUint32(36, 0x64617461, Endian.big);
+    header.setUint32(36, 0x64617461, Endian.big); // "data"
     header.setUint32(40, dataSize, Endian.little);
 
     final out = Uint8List(44 + dataSize);
@@ -153,9 +232,20 @@ class GeminiLiveService {
     return out;
   }
 
+  static String _decodeRawFrame(dynamic raw) {
+    if (raw is String) return raw;
+    if (raw is List<int>) return utf8.decode(raw, allowMalformed: true);
+    return '$raw';
+  }
+
   /// Sends a single text-to-speech / spoken productivity response turn over the
   /// Gemini Multimodal Live WebSocket API and writes the returned 24 kHz audio
-  /// to a temporary WAV file. Returns clean quota/connection errors on failure.
+  /// to a temporary WAV file.
+  ///
+  /// Strictly waits for `setupComplete` before sending prompt text, and only
+  /// falls back to Device Voice after receiving `turnComplete` or an actual
+  /// error/close frame (surfacing `closeCode`, `closeReason`, and raw JSON
+  /// error frames).
   Future<GeminiLiveResponse> synthesizeSpeechTurn({
     required String apiKey,
     required String textToSpeak,
@@ -177,98 +267,153 @@ class GeminiLiveService {
     final audioBytes = BytesBuilder(copy: false);
     final textBuf = StringBuffer();
 
+    bool receivedSetupComplete = false;
+    bool receivedTurnComplete = false;
+    int? closeCode;
+    String? closeReason;
+    String? rawErrorFrame;
+
     try {
       final wsUri = buildWebSocketUri(cleanKey);
-      final ws = await WebSocket.connect(wsUri.toString()).timeout(
+      final ws = await _socketConnector(wsUri).timeout(
         const Duration(seconds: 12),
       );
       _activeSocket = ws;
 
-      final voiceName =
-          voiceChoice == KoshiraVoiceChoice.bestMale ? 'Charon' : 'Aoede';
-
-      final setupComplete = Completer<void>();
-      final turnComplete = Completer<void>();
+      final setupGate = Completer<void>();
+      final turnGate = Completer<void>();
 
       ws.listen(
         (dynamic raw) {
           if (isCancelled?.call() == true) {
-            if (!turnComplete.isCompleted) turnComplete.complete();
+            if (!setupGate.isCompleted) setupGate.complete();
+            if (!turnGate.isCompleted) turnGate.complete();
             return;
           }
+          final rawStr = _decodeRawFrame(raw);
           try {
-            final decoded = raw is String
-                ? jsonDecode(raw)
-                : jsonDecode(utf8.decode(raw as List<int>));
-            if (decoded is! Map<String, dynamic>) return;
+            final decoded = jsonDecode(rawStr);
+            if (decoded is! Map<String, dynamic>) {
+              rawErrorFrame ??= rawStr;
+              return;
+            }
 
-            if (decoded.containsKey('setupComplete')) {
-              if (!setupComplete.isCompleted) setupComplete.complete();
+            // Capture explicit JSON error / goAway frames from BidiGenerateContent
+            if (decoded.containsKey('error') || decoded.containsKey('goAway')) {
+              rawErrorFrame = sanitizeErrorMessage(rawStr, apiKey: cleanKey);
+              debugPrint('[GeminiLive] Received error frame: $rawErrorFrame');
+              if (!setupGate.isCompleted) setupGate.complete();
+              if (!turnGate.isCompleted) turnGate.complete();
+              return;
+            }
+
+            if (decoded.containsKey('setupComplete') ||
+                decoded.containsKey('setup_complete')) {
+              receivedSetupComplete = true;
+              if (!setupGate.isCompleted) setupGate.complete();
               return;
             }
 
             final serverContent =
-                decoded['serverContent'] as Map<String, dynamic>?;
+                (decoded['serverContent'] ?? decoded['server_content'])
+                    as Map<String, dynamic>?;
             if (serverContent != null) {
               final modelTurn =
-                  serverContent['modelTurn'] as Map<String, dynamic>?;
+                  (serverContent['modelTurn'] ?? serverContent['model_turn'])
+                      as Map<String, dynamic>?;
               final parts = modelTurn?['parts'] as List<dynamic>? ?? const [];
               for (final p in parts.whereType<Map<String, dynamic>>()) {
                 final t = p['text'] as String?;
                 if (t != null && t.isNotEmpty) textBuf.write(t);
-                final inline = p['inlineData'] as Map<String, dynamic>?;
+                final inline = (p['inlineData'] ?? p['inline_data'])
+                    as Map<String, dynamic>?;
                 final b64 = inline?['data'] as String?;
                 if (b64 != null && b64.isNotEmpty) {
                   audioBytes.add(base64Decode(b64));
                 }
               }
-              if (serverContent['turnComplete'] == true) {
-                if (!turnComplete.isCompleted) turnComplete.complete();
+              if (serverContent['turnComplete'] == true ||
+                  serverContent['turn_complete'] == true) {
+                receivedTurnComplete = true;
+                if (!turnGate.isCompleted) turnGate.complete();
               }
+            } else if (!decoded.containsKey('usageMetadata') &&
+                !decoded.containsKey('usage_metadata')) {
+              // Record unexpected diagnostic frame in case no audio arrives
+              rawErrorFrame ??= sanitizeErrorMessage(rawStr, apiKey: cleanKey);
             }
-          } catch (_) {}
+          } catch (_) {
+            rawErrorFrame ??= sanitizeErrorMessage(rawStr, apiKey: cleanKey);
+          }
         },
         onError: (Object err) {
-          if (!setupComplete.isCompleted) setupComplete.completeError(err);
-          if (!turnComplete.isCompleted) turnComplete.completeError(err);
+          final safe = sanitizeErrorMessage('$err', apiKey: cleanKey);
+          rawErrorFrame ??= safe;
+          debugPrint('[GeminiLive] WebSocket stream error: $safe');
+          if (!setupGate.isCompleted) setupGate.completeError(err);
+          if (!turnGate.isCompleted) turnGate.completeError(err);
         },
         onDone: () {
-          if (!setupComplete.isCompleted) setupComplete.complete();
-          if (!turnComplete.isCompleted) turnComplete.complete();
+          closeCode = ws.closeCode;
+          closeReason = ws.closeReason;
+          debugPrint(
+            '[GeminiLive] WebSocket closed: closeCode=$closeCode, '
+            'closeReason="${sanitizeErrorMessage(closeReason ?? '', apiKey: cleanKey)}", '
+            'setupComplete=$receivedSetupComplete, turnComplete=$receivedTurnComplete, '
+            'audioBytes=${audioBytes.length}',
+          );
+          if (!setupGate.isCompleted) setupGate.complete();
+          if (!turnGate.isCompleted) turnGate.complete();
         },
       );
 
-      // 1. Send Live API setup message
-      ws.add(
-        jsonEncode({
-          'setup': {
-            'model': model.startsWith('models/') ? model : 'models/$model',
-            'generationConfig': {
-              'responseModalities': ['AUDIO'],
-              'speechConfig': {
-                'voiceConfig': {
-                  'prebuiltVoiceConfig': {'voiceName': voiceName},
-                },
-              },
-            },
-            'systemInstruction': {
-              'parts': [
-                {
-                  'text':
-                      'You are Koshira\'s productivity voice. Read the provided message naturally, clearly, and concisely without adding extra commentary.',
-                }
-              ],
-            },
-          },
-        }),
+      // 1. Send Live API setup message (models/gemini-live-1 + AUDIO modality)
+      final setupPayload = buildSetupPayload(
+        model: model,
+        voiceChoice: voiceChoice,
+        systemInstruction:
+            'You are Koshira\'s productivity voice. Read the provided message naturally, clearly, and concisely without adding extra commentary.',
       );
+      ws.add(jsonEncode(setupPayload));
 
-      await setupComplete.future.timeout(const Duration(seconds: 10));
+      // 2. Strictly wait for setupComplete before sending prompt text
+      await setupGate.future.timeout(const Duration(seconds: 10));
       if (isCancelled?.call() == true) {
         return const GeminiLiveResponse(success: false, error: 'Cancelled');
       }
 
-      // 2. Send client content turn
+      if (!receivedSetupComplete || rawErrorFrame != null) {
+        if (closeCode == null) {
+          try {
+            await ws.done.timeout(const Duration(milliseconds: 120));
+          } catch (_) {}
+        }
+        final finalCode = closeCode ?? ws.closeCode;
+        final finalReason = closeReason ?? ws.closeReason;
+        final detail = formatDiagnosticDetail(
+          stage: 'setup failed',
+          closeCode: finalCode,
+          closeReason: finalReason,
+          rawErrorFrame: rawErrorFrame,
+          receivedSetupComplete: receivedSetupComplete,
+          receivedTurnComplete: receivedTurnComplete,
+          apiKey: cleanKey,
+        );
+        final is429 = detail.contains('429') ||
+            detail.toLowerCase().contains('quota') ||
+            detail.toLowerCase().contains('resource_exhausted');
+        debugPrint('[GeminiLive] Aborting before clientContent: $detail');
+        return GeminiLiveResponse(
+          success: false,
+          isQuotaExceeded: is429,
+          closeCode: finalCode,
+          closeReason: finalReason,
+          rawErrorFrame: rawErrorFrame,
+          error: detail,
+        );
+      }
+
+      // 3. Send client content turn ONLY after setupComplete was received
       ws.add(
         jsonEncode({
           'clientContent': {
@@ -285,14 +430,38 @@ class GeminiLiveService {
         }),
       );
 
-      await turnComplete.future.timeout(const Duration(seconds: 25));
+      // 4. Wait until turnComplete or actual error/close frame
+      await turnGate.future.timeout(const Duration(seconds: 25));
 
       final pcm = audioBytes.toBytes();
       if (pcm.isEmpty) {
-        return const GeminiLiveResponse(
+        if (closeCode == null && rawErrorFrame != null) {
+          try {
+            await ws.done.timeout(const Duration(milliseconds: 120));
+          } catch (_) {}
+        }
+        final finalCode = closeCode ?? ws.closeCode;
+        final finalReason = closeReason ?? ws.closeReason;
+        final detail = formatDiagnosticDetail(
+          stage: 'returned no audio',
+          closeCode: finalCode,
+          closeReason: finalReason,
+          rawErrorFrame: rawErrorFrame,
+          receivedSetupComplete: receivedSetupComplete,
+          receivedTurnComplete: receivedTurnComplete,
+          apiKey: cleanKey,
+        );
+        final is429 = detail.contains('429') ||
+            detail.toLowerCase().contains('quota') ||
+            detail.toLowerCase().contains('resource_exhausted');
+        debugPrint('[GeminiLive] $detail');
+        return GeminiLiveResponse(
           success: false,
-          error:
-              'Gemini Live returned no audio (check model quota or API key). Falling back to Device Voice.',
+          isQuotaExceeded: is429,
+          closeCode: finalCode,
+          closeReason: finalReason,
+          rawErrorFrame: rawErrorFrame,
+          error: detail,
         );
       }
 
@@ -314,25 +483,48 @@ class GeminiLiveService {
       final safeMsg = sanitizeErrorMessage(e.message, apiKey: cleanKey);
       final is429 =
           safeMsg.contains('429') || safeMsg.toLowerCase().contains('quota');
+      debugPrint('[GeminiLive] WebSocketException: $safeMsg');
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
+        closeCode: closeCode,
+        closeReason: closeReason,
+        rawErrorFrame: rawErrorFrame,
         error: is429
             ? 'Gemini Free Tier rate limit reached (HTTP 429). Automatically using Device Voice.'
             : 'Gemini Live connection failed ($safeMsg). Automatically using Device Voice.',
       );
     } on TimeoutException {
-      return const GeminiLiveResponse(
+      final detail = formatDiagnosticDetail(
+        stage: receivedSetupComplete
+            ? 'timed out waiting for turnComplete'
+            : 'timed out waiting for setupComplete',
+        closeCode: closeCode,
+        closeReason: closeReason,
+        rawErrorFrame: rawErrorFrame,
+        receivedSetupComplete: receivedSetupComplete,
+        receivedTurnComplete: receivedTurnComplete,
+        apiKey: cleanKey,
+      );
+      debugPrint('[GeminiLive] $detail');
+      return GeminiLiveResponse(
         success: false,
-        error: 'Gemini Live timed out. Automatically using Device Voice.',
+        closeCode: closeCode,
+        closeReason: closeReason,
+        rawErrorFrame: rawErrorFrame,
+        error: detail,
       );
     } catch (e) {
       final safeErr = sanitizeErrorMessage('$e', apiKey: cleanKey);
       final is429 =
           safeErr.contains('429') || safeErr.toLowerCase().contains('quota');
+      debugPrint('[GeminiLive] Unexpected error: $safeErr');
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
+        closeCode: closeCode,
+        closeReason: closeReason,
+        rawErrorFrame: rawErrorFrame,
         error: is429
             ? 'Gemini Free Tier rate limit reached (HTTP 429). Automatically using Device Voice.'
             : 'Gemini Live unavailable ($safeErr). Automatically using Device Voice.',
@@ -357,7 +549,8 @@ class GeminiLiveService {
     if (cleanKey.isEmpty) {
       return const GeminiLiveResponse(
         success: false,
-        error: 'Add your Gemini API key in Settings to use Gemini Live Push-to-Talk.',
+        error:
+            'Add your Gemini API key in Settings to use Gemini Live Push-to-Talk.',
       );
     }
 
@@ -366,83 +559,116 @@ class GeminiLiveService {
     final audioBytes = BytesBuilder(copy: false);
     final textBuf = StringBuffer();
 
+    bool receivedSetupComplete = false;
+    bool receivedTurnComplete = false;
+    int? closeCode;
+    String? closeReason;
+    String? rawErrorFrame;
+
     try {
       final wsUri = buildWebSocketUri(cleanKey);
-      final ws = await WebSocket.connect(wsUri.toString()).timeout(
+      final ws = await _socketConnector(wsUri).timeout(
         const Duration(seconds: 12),
       );
       _activeSocket = ws;
 
-      final voiceName =
-          voiceChoice == KoshiraVoiceChoice.bestMale ? 'Charon' : 'Aoede';
-      final setupComplete = Completer<void>();
-      final turnComplete = Completer<void>();
+      final setupGate = Completer<void>();
+      final turnGate = Completer<void>();
 
       ws.listen(
         (dynamic raw) {
+          final rawStr = _decodeRawFrame(raw);
           try {
-            final decoded = raw is String
-                ? jsonDecode(raw)
-                : jsonDecode(utf8.decode(raw as List<int>));
+            final decoded = jsonDecode(rawStr);
             if (decoded is! Map<String, dynamic>) return;
-            if (decoded.containsKey('setupComplete')) {
-              if (!setupComplete.isCompleted) setupComplete.complete();
+
+            if (decoded.containsKey('error') || decoded.containsKey('goAway')) {
+              rawErrorFrame = sanitizeErrorMessage(rawStr, apiKey: cleanKey);
+              debugPrint('[GeminiLive PTT] Received error frame: $rawErrorFrame');
+              if (!setupGate.isCompleted) setupGate.complete();
+              if (!turnGate.isCompleted) turnGate.complete();
               return;
             }
-            final sc = decoded['serverContent'] as Map<String, dynamic>?;
+
+            if (decoded.containsKey('setupComplete') ||
+                decoded.containsKey('setup_complete')) {
+              receivedSetupComplete = true;
+              if (!setupGate.isCompleted) setupGate.complete();
+              return;
+            }
+
+            final sc = (decoded['serverContent'] ?? decoded['server_content'])
+                as Map<String, dynamic>?;
             if (sc != null) {
-              final mt = sc['modelTurn'] as Map<String, dynamic>?;
+              final mt =
+                  (sc['modelTurn'] ?? sc['model_turn']) as Map<String, dynamic>?;
               final parts = mt?['parts'] as List<dynamic>? ?? const [];
               for (final p in parts.whereType<Map<String, dynamic>>()) {
                 final t = p['text'] as String?;
                 if (t != null && t.isNotEmpty) textBuf.write(t);
-                final inline = p['inlineData'] as Map<String, dynamic>?;
+                final inline = (p['inlineData'] ?? p['inline_data'])
+                    as Map<String, dynamic>?;
                 final b64 = inline?['data'] as String?;
                 if (b64 != null && b64.isNotEmpty) {
                   audioBytes.add(base64Decode(b64));
                 }
               }
-              if (sc['turnComplete'] == true && !turnComplete.isCompleted) {
-                turnComplete.complete();
+              if ((sc['turnComplete'] == true || sc['turn_complete'] == true) &&
+                  !turnGate.isCompleted) {
+                receivedTurnComplete = true;
+                turnGate.complete();
               }
             }
-          } catch (_) {}
+          } catch (_) {
+            rawErrorFrame ??= sanitizeErrorMessage(rawStr, apiKey: cleanKey);
+          }
         },
         onError: (Object err) {
-          if (!setupComplete.isCompleted) setupComplete.completeError(err);
-          if (!turnComplete.isCompleted) turnComplete.completeError(err);
+          rawErrorFrame ??= sanitizeErrorMessage('$err', apiKey: cleanKey);
+          if (!setupGate.isCompleted) setupGate.completeError(err);
+          if (!turnGate.isCompleted) turnGate.completeError(err);
         },
         onDone: () {
-          if (!setupComplete.isCompleted) setupComplete.complete();
-          if (!turnComplete.isCompleted) turnComplete.complete();
+          closeCode = ws.closeCode;
+          closeReason = ws.closeReason;
+          debugPrint(
+            '[GeminiLive PTT] WebSocket closed: closeCode=$closeCode, '
+            'closeReason="${sanitizeErrorMessage(closeReason ?? '', apiKey: cleanKey)}"',
+          );
+          if (!setupGate.isCompleted) setupGate.complete();
+          if (!turnGate.isCompleted) turnGate.complete();
         },
       );
 
-      ws.add(
-        jsonEncode({
-          'setup': {
-            'model': model.startsWith('models/') ? model : 'models/$model',
-            'generationConfig': {
-              'responseModalities': ['AUDIO'],
-              'speechConfig': {
-                'voiceConfig': {
-                  'prebuiltVoiceConfig': {'voiceName': voiceName},
-                },
-              },
-            },
-            'systemInstruction': {
-              'parts': [
-                {
-                  'text':
-                      'You are Koshira, a focused productivity assistant strictly for tasks, calendar, reminders, Research Mode, and Detox Mode. '
-                      'Politely decline unrelated general trivia or non-productivity topics. Keep spoken replies concise.\n\n$workspaceContext',
-                }
-              ],
-            },
-          },
-        }),
+      final setupPayload = buildSetupPayload(
+        model: model,
+        voiceChoice: voiceChoice,
+        systemInstruction:
+            'You are Koshira, a focused productivity assistant strictly for tasks, calendar, reminders, Research Mode, and Detox Mode. '
+            'Politely decline unrelated general trivia or non-productivity topics. Keep spoken replies concise.\n\n$workspaceContext',
       );
-      await setupComplete.future.timeout(const Duration(seconds: 10));
+      ws.add(jsonEncode(setupPayload));
+      await setupGate.future.timeout(const Duration(seconds: 10));
+
+      if (!receivedSetupComplete || rawErrorFrame != null) {
+        final detail = formatDiagnosticDetail(
+          stage: 'PTT setup failed',
+          closeCode: closeCode ?? ws.closeCode,
+          closeReason: closeReason ?? ws.closeReason,
+          rawErrorFrame: rawErrorFrame,
+          receivedSetupComplete: receivedSetupComplete,
+          receivedTurnComplete: receivedTurnComplete,
+          apiKey: cleanKey,
+        );
+        return GeminiLiveResponse(
+          success: false,
+          isQuotaExceeded: detail.contains('429'),
+          closeCode: closeCode ?? ws.closeCode,
+          closeReason: closeReason ?? ws.closeReason,
+          rawErrorFrame: rawErrorFrame,
+          error: detail,
+        );
+      }
 
       // Stream mic PCM16 audio for push-to-talk window
       final micStream = await _mic.start(sampleRate: 16000);
@@ -487,7 +713,7 @@ class GeminiLiveService {
         }),
       );
 
-      await turnComplete.future.timeout(const Duration(seconds: 20));
+      await turnGate.future.timeout(const Duration(seconds: 20));
       final pcm = audioBytes.toBytes();
       String? wavPath;
       if (pcm.isNotEmpty) {
@@ -502,8 +728,27 @@ class GeminiLiveService {
         wavPath = wavFile.path;
       }
 
+      if (wavPath == null && textBuf.isEmpty) {
+        final detail = formatDiagnosticDetail(
+          stage: 'PTT returned no audio',
+          closeCode: closeCode ?? ws.closeCode,
+          closeReason: closeReason ?? ws.closeReason,
+          rawErrorFrame: rawErrorFrame,
+          receivedSetupComplete: receivedSetupComplete,
+          receivedTurnComplete: receivedTurnComplete,
+          apiKey: cleanKey,
+        );
+        return GeminiLiveResponse(
+          success: false,
+          closeCode: closeCode ?? ws.closeCode,
+          closeReason: closeReason ?? ws.closeReason,
+          rawErrorFrame: rawErrorFrame,
+          error: detail,
+        );
+      }
+
       return GeminiLiveResponse(
-        success: wavPath != null || textBuf.isNotEmpty,
+        success: true,
         transcript: textBuf.toString().trim(),
         audioWavPath: wavPath,
       );
@@ -514,6 +759,9 @@ class GeminiLiveService {
       return GeminiLiveResponse(
         success: false,
         isQuotaExceeded: is429,
+        closeCode: closeCode,
+        closeReason: closeReason,
+        rawErrorFrame: rawErrorFrame,
         error: is429
             ? 'Gemini Free Tier limit reached (HTTP 429). Switched to Device Voice.'
             : 'Gemini Live session error ($safeErr). Switched to Device Voice.',
