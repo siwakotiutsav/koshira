@@ -616,19 +616,14 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
     final vp = provider.voicePrefs;
     const options = [
       (
-        KoshiraVoiceType.deviceSystem,
+        KoshiraVoiceType.deviceVoice,
         'Device Voice (Default)',
-        'Fast, lightweight voice built into your operating system.',
+        'Uses your device\'s best installed natural OS voice + native push-to-talk STT with zero extra memory or battery overhead.',
       ),
       (
-        KoshiraVoiceType.koshiraFemaleAfHeart,
-        'Koshira Female — Kokoro (af_heart)',
-        'Natural offline AI female voice bundled locally.',
-      ),
-      (
-        KoshiraVoiceType.koshiraMaleAmMichael,
-        'Koshira Male — Kokoro (am_michael)',
-        'Natural offline AI male voice bundled locally.',
+        KoshiraVoiceType.geminiLiveByok,
+        'Gemini Live Voice (BYOK)',
+        'Streams natural voice via Gemini Multimodal Live API using your own free Google AI Studio key (auto-falls back to Device Voice on limit/error).',
       ),
     ];
 
@@ -644,9 +639,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Koshira includes natural offline AI voices.\n\n'
-          'You can use your device\'s voice or select Koshira\'s natural AI voice.\n\n'
-          'Offline AI voices process speech locally and may use additional memory and battery power.',
+          'Koshira stays fast and lightweight by using your device\'s natural voice by default, with optional Gemini Multimodal Live (BYOK) for push-to-talk sessions.',
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.86),
             fontSize: 12.5,

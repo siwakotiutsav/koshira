@@ -29,9 +29,9 @@ extension ExecutionPrivacyModeX on ExecutionPrivacyMode {
 
   String get explanation => switch (this) {
         ExecutionPrivacyMode.localOnly =>
-            'Keeps all planning on-device using Koshira\'s local planner or local Ollama. Cloud AI calls are blocked.',
+            'Keeps all planning on-device using Koshira\'s built-in offline planner. Cloud AI calls are blocked.',
         ExecutionPrivacyMode.hybrid =>
-            'Local-first productivity data with optional Cloud AI (Gemini / OpenRouter / OpenAI) when configured.',
+            'Local-first productivity data with optional Google Gemini (BYOK) when configured.',
         ExecutionPrivacyMode.cloudEnhanced =>
             'Full Cloud AI productivity planning while keeping your tasks and calendars strictly in your own accounts.',
       };
@@ -259,69 +259,27 @@ class QuietHoursConfig {
       );
 }
 
-enum AiProviderType { gemini, openrouter, openai, ollama, localNpu }
+enum AiProviderType { gemini }
 
 extension AiProviderTypeX on AiProviderType {
-  String get label => switch (this) {
-        AiProviderType.gemini => 'Google Gemini (Best Free Tier)',
-        AiProviderType.openrouter => 'OpenRouter (Free & Paid Models)',
-        AiProviderType.openai => 'OpenAI (Low-Cost Cloud)',
-        AiProviderType.ollama => 'Ollama (Local / Offline)',
-        AiProviderType.localNpu => 'Local NPU / Foundry Local (Snapdragon X / On-Device)',
-      };
+  String get label => 'Google Gemini (BYOK · Free Tier)';
 
-  String get defaultModel => switch (this) {
-        AiProviderType.gemini => 'gemini-2.5-flash',
-        AiProviderType.openrouter => 'google/gemini-2.0-flash-exp:free',
-        AiProviderType.openai => 'gpt-4o-mini',
-        AiProviderType.ollama => 'llama3.2',
-        AiProviderType.localNpu => 'phi-4-mini',
-      };
+  String get defaultModel => 'gemini-2.5-flash';
 
-  List<String> get recommendedModels => switch (this) {
-        AiProviderType.gemini => const [
-            'gemini-2.5-flash',
-            'gemini-2.5-flash-lite',
-            'gemini-2.5-pro',
-          ],
-        AiProviderType.openrouter => const [
-            'google/gemini-2.0-flash-exp:free',
-            'meta-llama/llama-3.3-70b-instruct:free',
-            'deepseek/deepseek-r1:free',
-          ],
-        AiProviderType.openai => const [
-            'gpt-4o-mini',
-            'gpt-4.1-mini',
-            'gpt-4o',
-          ],
-        AiProviderType.ollama => const [
-            'llama3.2',
-            'qwen2.5:7b',
-            'mistral',
-            'gemma3',
-          ],
-        AiProviderType.localNpu => const [
-            'phi-4-mini',
-            'qwen2.5-7b-instruct',
-            'llama-3.2-3b-instruct',
-          ],
-      };
+  List<String> get recommendedModels => const [
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.5-pro',
+      ];
 
-  bool get requiresApiKey =>
-      this != AiProviderType.ollama && this != AiProviderType.localNpu;
-
-  bool get isLocalOffline =>
-      this == AiProviderType.ollama || this == AiProviderType.localNpu;
+  bool get requiresApiKey => true;
+  bool get isLocalOffline => false;
 }
 
 class AiSettings {
   final AiProviderType provider;
   final String model;
-  final String geminiApiKey;
-  final String openaiApiKey;
-  final String openrouterApiKey;
-  final String ollamaBaseUrl;
-  final String localNpuBaseUrl;
+  final String geminiApiKey; // Kept in memory & persisted strictly via flutter_secure_storage
   final int totalRequests;
   final int estimatedTokensUsed;
   final DateTime? lastUsedAt;
@@ -330,30 +288,17 @@ class AiSettings {
     this.provider = AiProviderType.gemini,
     this.model = 'gemini-2.5-flash',
     this.geminiApiKey = '',
-    this.openaiApiKey = '',
-    this.openrouterApiKey = '',
-    this.ollamaBaseUrl = 'http://127.0.0.1:11434',
-    this.localNpuBaseUrl = 'http://127.0.0.1:5272/v1',
     this.totalRequests = 0,
     this.estimatedTokensUsed = 0,
     this.lastUsedAt,
   });
 
-  String get activeApiKey => switch (provider) {
-        AiProviderType.gemini => geminiApiKey,
-        AiProviderType.openai => openaiApiKey,
-        AiProviderType.openrouter => openrouterApiKey,
-        AiProviderType.ollama || AiProviderType.localNpu => '',
-      };
+  String get activeApiKey => geminiApiKey;
 
   AiSettings copyWith({
     AiProviderType? provider,
     String? model,
     String? geminiApiKey,
-    String? openaiApiKey,
-    String? openrouterApiKey,
-    String? ollamaBaseUrl,
-    String? localNpuBaseUrl,
     int? totalRequests,
     int? estimatedTokensUsed,
     DateTime? lastUsedAt,
@@ -362,115 +307,64 @@ class AiSettings {
         provider: provider ?? this.provider,
         model: model ?? this.model,
         geminiApiKey: geminiApiKey ?? this.geminiApiKey,
-        openaiApiKey: openaiApiKey ?? this.openaiApiKey,
-        openrouterApiKey: openrouterApiKey ?? this.openrouterApiKey,
-        ollamaBaseUrl: ollamaBaseUrl ?? this.ollamaBaseUrl,
-        localNpuBaseUrl: localNpuBaseUrl ?? this.localNpuBaseUrl,
         totalRequests: totalRequests ?? this.totalRequests,
         estimatedTokensUsed: estimatedTokensUsed ?? this.estimatedTokensUsed,
         lastUsedAt: lastUsedAt ?? this.lastUsedAt,
       );
 
+  /// Intentionally excludes `geminiApiKey` from plaintext SharedPreferences —
+  /// the API key is stored strictly in platform secure storage (`SecureKeyStorage`).
   Map<String, dynamic> toJson() => {
         'provider': provider.name,
         'model': model,
-        'geminiApiKey': geminiApiKey,
-        'openaiApiKey': openaiApiKey,
-        'openrouterApiKey': openrouterApiKey,
-        'ollamaBaseUrl': ollamaBaseUrl,
-        'localNpuBaseUrl': localNpuBaseUrl,
         'totalRequests': totalRequests,
         'estimatedTokensUsed': estimatedTokensUsed,
         'lastUsedAt': lastUsedAt?.toIso8601String(),
       };
 
-  factory AiSettings.fromJson(Map<String, dynamic> json) => AiSettings(
-        provider: AiProviderType.values.firstWhere(
-          (p) => p.name == json['provider'],
-          orElse: () => AiProviderType.gemini,
-        ),
-        model: json['model'] as String? ?? 'gemini-2.5-flash',
-        geminiApiKey: json['geminiApiKey'] as String? ?? '',
-        openaiApiKey: json['openaiApiKey'] as String? ?? '',
-        openrouterApiKey: json['openrouterApiKey'] as String? ?? '',
-        ollamaBaseUrl:
-            json['ollamaBaseUrl'] as String? ?? 'http://127.0.0.1:11434',
-        localNpuBaseUrl:
-            json['localNpuBaseUrl'] as String? ?? 'http://127.0.0.1:5272/v1',
-        totalRequests: json['totalRequests'] as int? ?? 0,
-        estimatedTokensUsed: json['estimatedTokensUsed'] as int? ?? 0,
-        lastUsedAt: json['lastUsedAt'] != null
-            ? DateTime.tryParse(json['lastUsedAt'] as String)
-            : null,
-      );
+  factory AiSettings.fromJson(Map<String, dynamic> json) {
+    final savedModel = json['model'] as String? ?? 'gemini-2.5-flash';
+    final validModel = AiProviderType.gemini.recommendedModels.contains(savedModel)
+        ? savedModel
+        : AiProviderType.gemini.defaultModel;
+    return AiSettings(
+      provider: AiProviderType.gemini,
+      model: validModel,
+      geminiApiKey: json['geminiApiKey'] as String? ?? '',
+      totalRequests: json['totalRequests'] as int? ?? 0,
+      estimatedTokensUsed: json['estimatedTokensUsed'] as int? ?? 0,
+      lastUsedAt: json['lastUsedAt'] != null
+          ? DateTime.tryParse(json['lastUsedAt'] as String)
+          : null,
+    );
+  }
 }
 
-/// Voice Type selection in Koshira Voice Settings:
-/// - Device/System Voice (Default)
-/// - Koshira Female Voice (af_heart) — Built-in Kokoro TTS
-/// - Koshira Male Voice (am_michael) — Built-in Kokoro TTS
+/// Clean 2-option Voice Engine selection in Koshira v4.5:
+/// - **Device Voice (Default / Fallback):** Best installed OS natural voice (`flutter_tts`) + native OS push-to-talk STT.
+/// - **Gemini Live Voice (BYOK):** Gemini Multimodal Live API over WebSocket (active push-to-talk session only, automatic fallback to Device Voice on 429/error).
 enum KoshiraVoiceType {
-  deviceSystem,
-  koshiraFemaleAfHeart,
-  koshiraMaleAmMichael,
+  deviceVoice,
+  geminiLiveByok,
 }
 
 extension KoshiraVoiceTypeX on KoshiraVoiceType {
   String get label => switch (this) {
-        KoshiraVoiceType.deviceSystem => 'Device/System Voice (Default)',
-        KoshiraVoiceType.koshiraFemaleAfHeart => 'Koshira Female Voice (af_heart)',
-        KoshiraVoiceType.koshiraMaleAmMichael => 'Koshira Male Voice (am_michael)',
+        KoshiraVoiceType.deviceVoice => 'Device Voice (Default)',
+        KoshiraVoiceType.geminiLiveByok => 'Gemini Live Voice (BYOK)',
       };
 
   String get subtitle => switch (this) {
-        KoshiraVoiceType.deviceSystem =>
-            'Uses your device\'s highest-quality natural/neural system voice',
-        KoshiraVoiceType.koshiraFemaleAfHeart =>
-            'Built-in offline Kokoro TTS · Warm natural female voice (no download required)',
-        KoshiraVoiceType.koshiraMaleAmMichael =>
-            'Built-in offline Kokoro TTS · Clear natural male voice (no download required)',
+        KoshiraVoiceType.deviceVoice =>
+            'Highest-quality installed OS natural voice + native push-to-talk speech recognition (zero bloat)',
+        KoshiraVoiceType.geminiLiveByok =>
+            'Gemini Multimodal Live API over WebSockets using your own Google AI Studio key (auto-falls back to Device Voice on limit/error)',
       };
 
-  bool get isKokoroOffline => this != KoshiraVoiceType.deviceSystem;
-
-  KokoroVoicePack? get kokoroPack => switch (this) {
-        KoshiraVoiceType.deviceSystem => null,
-        KoshiraVoiceType.koshiraFemaleAfHeart => KokoroVoicePack.afHeart,
-        KoshiraVoiceType.koshiraMaleAmMichael => KokoroVoicePack.amMichael,
-      };
+  bool get isGeminiLive => this == KoshiraVoiceType.geminiLiveByok;
 }
 
-/// Built-in Offline Natural AI Voices bundled with Koshira (Kokoro TTS).
-/// Strictly limited to `af_heart` (Female) and `am_michael` (Male).
-enum KokoroVoicePack { afHeart, amMichael }
-
-extension KokoroVoicePackX on KokoroVoicePack {
-  String get voiceId => switch (this) {
-        KokoroVoicePack.afHeart => 'af_heart',
-        KokoroVoicePack.amMichael => 'am_michael',
-      };
-
-  /// Exact speaker ID (`sid`) in `kokoro-int8-multi-lang-v1_0/voices.bin`
-  /// verified byte-for-byte against official Kokoro-82M embeddings.
-  int get speakerId => switch (this) {
-        KokoroVoicePack.afHeart => 3,
-        KokoroVoicePack.amMichael => 16,
-      };
-
-  String get displayName => switch (this) {
-        KokoroVoicePack.afHeart => 'Koshira Female Voice (af_heart)',
-        KokoroVoicePack.amMichael => 'Koshira Male Voice (am_michael)',
-      };
-
-  String get assetPath => 'assets/kokoro/voices/$voiceId.bin';
-
-  KoshiraVoiceChoice get fallbackVoiceChoice => switch (this) {
-        KokoroVoicePack.afHeart => KoshiraVoiceChoice.bestFemale,
-        KokoroVoicePack.amMichael => KoshiraVoiceChoice.bestMale,
-      };
-}
-
-/// Simplified 2-voice preference for Device/System Voice mode.
+/// Simplified 2-voice gender preference for OS Natural Voice & Gemini Live voice selection.
 enum KoshiraVoiceChoice { bestFemale, bestMale }
 
 extension KoshiraVoiceChoiceX on KoshiraVoiceChoice {
@@ -487,24 +381,10 @@ extension KoshiraVoiceChoiceX on KoshiraVoiceChoice {
       };
 }
 
-/// Lifecycle readiness state for the preloaded Kokoro ONNX neural voice engine.
-enum KokoroReadinessState { idle, loading, ready, error }
-
-extension KokoroReadinessStateX on KokoroReadinessState {
-  String get label => switch (this) {
-        KokoroReadinessState.idle => 'Idle (Not Loaded)',
-        KokoroReadinessState.loading => 'Preloading Kokoro...',
-        KokoroReadinessState.ready => 'Kokoro Ready (Preloaded)',
-        KokoroReadinessState.error => 'Kokoro Error',
-      };
-}
-
-/// Visual feedback stage for the coordinated Koshira voice pipeline.
+/// Visual feedback stage for Push-to-Talk & active voice sessions.
 enum VoicePipelineStage {
   idle,
-  wakeListening,
   listening,
-  confirming,
   processing,
   executing,
   speaking,
@@ -513,16 +393,14 @@ enum VoicePipelineStage {
 extension VoicePipelineStageX on VoicePipelineStage {
   String get label => switch (this) {
         VoicePipelineStage.idle => 'Ready',
-        VoicePipelineStage.wakeListening => 'Wake Word Active',
         VoicePipelineStage.listening => 'Listening',
-        VoicePipelineStage.confirming => 'Confirm Command',
         VoicePipelineStage.processing => 'Processing',
         VoicePipelineStage.executing => 'Executing',
         VoicePipelineStage.speaking => 'Speaking',
       };
 }
 
-/// Structured error surfaced when the selected voice engine fails (no silent fallback).
+/// Structured notice/error surfaced when Gemini Live falls back or speech fails.
 class SpeechErrorState {
   final String message;
   final String failedText;
@@ -537,7 +415,7 @@ class SpeechErrorState {
   });
 }
 
-/// Conversational chat message for general-purpose & tool-augmented Gemini AI.
+/// Productivity assistant message for Koshira action history.
 class AiChatMessage {
   final String id;
   final bool isUser;
@@ -599,49 +477,29 @@ class KoshiraVoiceSettings {
   final bool speakMorningBriefing; // Morning Briefings
   final bool speakTaskReminders; // Task Reminders
   final bool speakMeetingReminders; // Meeting Reminders
-  final bool speakFocusNotifications; // Focus Notifications
-  final bool speakResearchAnnouncements; // Research Mode Updates
-  final bool speakDetoxMessages; // Detox Mode Messages
-  final bool wakeWordEnabled; // Strictly optional (off by default)
-  final bool backgroundWakeWordEnabled; // Strictly optional (off by default)
-  final bool confirmVoiceTranscript; // Show recognized text before executing
+  final bool speakResearchAnnouncements; // Research Mode Updates (explicit user actions only)
+  final bool speakDetoxMessages; // Detox Mode Messages (explicit block alerts only)
   final String assistantName; // Default: "Koshira"
-  final String wakePhrase; // Default: "Hey Koshira"
 
   const KoshiraVoiceSettings({
-    this.voiceType = KoshiraVoiceType.deviceSystem,
+    this.voiceType = KoshiraVoiceType.deviceVoice,
     this.voiceChoice = KoshiraVoiceChoice.bestFemale,
     this.speechRate = 0.48,
     this.speakAssistantReplies = false,
     this.speakMorningBriefing = false,
     this.speakTaskReminders = false,
     this.speakMeetingReminders = false,
-    this.speakFocusNotifications = true,
-    this.speakResearchAnnouncements = true,
-    this.speakDetoxMessages = true,
-    this.wakeWordEnabled = false,
-    this.backgroundWakeWordEnabled = false,
-    this.confirmVoiceTranscript = true,
+    this.speakResearchAnnouncements = false,
+    this.speakDetoxMessages = false,
     this.assistantName = 'Koshira',
-    this.wakePhrase = 'Hey Koshira',
   });
 
   /// Concise summary of the currently selected voice type.
   String get activeVoiceSummary => switch (voiceType) {
-        KoshiraVoiceType.deviceSystem =>
+        KoshiraVoiceType.deviceVoice =>
             'Device Voice · ${voiceChoice.label}',
-        KoshiraVoiceType.koshiraFemaleAfHeart =>
-            'Koshira Female — Kokoro (af_heart)',
-        KoshiraVoiceType.koshiraMaleAmMichael =>
-            'Koshira Male — Kokoro (am_michael)',
-      };
-
-  /// Effective system choice matching the user's selected gender (used only when
-  /// Device Voice is explicitly selected).
-  KoshiraVoiceChoice get effectiveSystemFallbackChoice => switch (voiceType) {
-        KoshiraVoiceType.koshiraFemaleAfHeart => KoshiraVoiceChoice.bestFemale,
-        KoshiraVoiceType.koshiraMaleAmMichael => KoshiraVoiceChoice.bestMale,
-        KoshiraVoiceType.deviceSystem => voiceChoice,
+        KoshiraVoiceType.geminiLiveByok =>
+            'Gemini Live Voice (BYOK) · ${voiceChoice.label}',
       };
 
   KoshiraVoiceSettings copyWith({
@@ -652,14 +510,9 @@ class KoshiraVoiceSettings {
     bool? speakMorningBriefing,
     bool? speakTaskReminders,
     bool? speakMeetingReminders,
-    bool? speakFocusNotifications,
     bool? speakResearchAnnouncements,
     bool? speakDetoxMessages,
-    bool? wakeWordEnabled,
-    bool? backgroundWakeWordEnabled,
-    bool? confirmVoiceTranscript,
     String? assistantName,
-    String? wakePhrase,
   }) =>
       KoshiraVoiceSettings(
         voiceType: voiceType ?? this.voiceType,
@@ -672,18 +525,10 @@ class KoshiraVoiceSettings {
         speakTaskReminders: speakTaskReminders ?? this.speakTaskReminders,
         speakMeetingReminders:
             speakMeetingReminders ?? this.speakMeetingReminders,
-        speakFocusNotifications:
-            speakFocusNotifications ?? this.speakFocusNotifications,
         speakResearchAnnouncements:
             speakResearchAnnouncements ?? this.speakResearchAnnouncements,
         speakDetoxMessages: speakDetoxMessages ?? this.speakDetoxMessages,
-        wakeWordEnabled: wakeWordEnabled ?? this.wakeWordEnabled,
-        backgroundWakeWordEnabled:
-            backgroundWakeWordEnabled ?? this.backgroundWakeWordEnabled,
-        confirmVoiceTranscript:
-            confirmVoiceTranscript ?? this.confirmVoiceTranscript,
         assistantName: assistantName ?? this.assistantName,
-        wakePhrase: wakePhrase ?? this.wakePhrase,
       );
 
   Map<String, dynamic> toJson() => {
@@ -694,29 +539,17 @@ class KoshiraVoiceSettings {
         'speakMorningBriefing': speakMorningBriefing,
         'speakTaskReminders': speakTaskReminders,
         'speakMeetingReminders': speakMeetingReminders,
-        'speakFocusNotifications': speakFocusNotifications,
         'speakResearchAnnouncements': speakResearchAnnouncements,
         'speakDetoxMessages': speakDetoxMessages,
-        'wakeWordEnabled': wakeWordEnabled,
-        'backgroundWakeWordEnabled': backgroundWakeWordEnabled,
-        'confirmVoiceTranscript': confirmVoiceTranscript,
         'assistantName': assistantName,
-        'wakePhrase': wakePhrase,
       };
 
   factory KoshiraVoiceSettings.fromJson(Map<String, dynamic> json) {
-    // Graceful migration from v4.1.3 voiceMode / installedKokoroVoice
-    KoshiraVoiceType resolvedType = KoshiraVoiceType.deviceSystem;
-    if (json['voiceType'] != null) {
-      resolvedType = KoshiraVoiceType.values.firstWhere(
-        (t) => t.name == json['voiceType'],
-        orElse: () => KoshiraVoiceType.deviceSystem,
-      );
-    } else if (json['voiceMode'] == 'offlineKokoro') {
-      final legacyVoice = json['installedKokoroVoice'] as String?;
-      resolvedType = legacyVoice == 'amMichael'
-          ? KoshiraVoiceType.koshiraMaleAmMichael
-          : KoshiraVoiceType.koshiraFemaleAfHeart;
+    // Graceful migration from v4.1.x Kokoro / Device voice types
+    KoshiraVoiceType resolvedType = KoshiraVoiceType.deviceVoice;
+    final rawType = json['voiceType'] as String?;
+    if (rawType == KoshiraVoiceType.geminiLiveByok.name) {
+      resolvedType = KoshiraVoiceType.geminiLiveByok;
     }
 
     final legacyReminders = json['speakReminders'] as bool? ?? false;
@@ -733,17 +566,10 @@ class KoshiraVoiceSettings {
           json['speakTaskReminders'] as bool? ?? legacyReminders,
       speakMeetingReminders:
           json['speakMeetingReminders'] as bool? ?? legacyReminders,
-      speakFocusNotifications:
-          json['speakFocusNotifications'] as bool? ?? true,
       speakResearchAnnouncements:
-          json['speakResearchAnnouncements'] as bool? ?? true,
-      speakDetoxMessages: json['speakDetoxMessages'] as bool? ?? true,
-      wakeWordEnabled: json['wakeWordEnabled'] as bool? ?? false,
-      backgroundWakeWordEnabled:
-          json['backgroundWakeWordEnabled'] as bool? ?? false,
-      confirmVoiceTranscript: json['confirmVoiceTranscript'] as bool? ?? true,
+          json['speakResearchAnnouncements'] as bool? ?? false,
+      speakDetoxMessages: json['speakDetoxMessages'] as bool? ?? false,
       assistantName: json['assistantName'] as String? ?? 'Koshira',
-      wakePhrase: json['wakePhrase'] as String? ?? 'Hey Koshira',
     );
   }
 }
@@ -979,9 +805,17 @@ class DetoxModeState {
   final int blocksTriggeredCount;
   final List<DetoxSessionRecord> history;
 
+  // Scheduled Cold-Turkey Lock (days 1=Mon..7=Sun + time window)
+  final bool scheduleEnabled;
+  final List<int> scheduleDays;
+  final int scheduleStartHour;
+  final int scheduleStartMinute;
+  final int scheduleEndHour;
+  final int scheduleEndMinute;
+
   const DetoxModeState({
     this.status = DetoxStatus.inactive,
-    this.blockMode = DetoxBlockMode.softBlock,
+    this.blockMode = DetoxBlockMode.hardBlock,
     this.configuredMinutes = 45,
     this.remainingSeconds = 45 * 60,
     this.blockedApps = const [],
@@ -991,7 +825,67 @@ class DetoxModeState {
     this.totalDetoxMinutes = 0,
     this.blocksTriggeredCount = 0,
     this.history = const [],
+    this.scheduleEnabled = false,
+    this.scheduleDays = const [1, 2, 3, 4, 5],
+    this.scheduleStartHour = 9,
+    this.scheduleStartMinute = 0,
+    this.scheduleEndHour = 17,
+    this.scheduleEndMinute = 0,
   });
+
+  /// Returns true when a Cold-Turkey Schedule is enabled and [now] falls inside
+  /// the configured days & time window — locking Detox disable, blocklist edits,
+  /// and session cancellation until the timeframe expires.
+  bool isColdTurkeyLockedAt(DateTime now) {
+    if (!scheduleEnabled || scheduleDays.isEmpty) return false;
+    final nowMins = now.hour * 60 + now.minute;
+    final startMins = scheduleStartHour * 60 + scheduleStartMinute;
+    final endMins = scheduleEndHour * 60 + scheduleEndMinute;
+    if (startMins == endMins) return false;
+    if (startMins < endMins) {
+      return scheduleDays.contains(now.weekday) &&
+          nowMins >= startMins &&
+          nowMins < endMins;
+    }
+    // Overnight window (e.g. 22:00 -> 06:00)
+    final prevDay = now.weekday == 1 ? 7 : now.weekday - 1;
+    if (nowMins >= startMins) return scheduleDays.contains(now.weekday);
+    if (nowMins < endMins) return scheduleDays.contains(prevDay);
+    return false;
+  }
+
+  Duration remainingLockDuration(DateTime now) {
+    if (!isColdTurkeyLockedAt(now)) return Duration.zero;
+    var end = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      scheduleEndHour,
+      scheduleEndMinute,
+    );
+    if (!end.isAfter(now)) {
+      end = end.add(const Duration(days: 1));
+    }
+    return end.difference(now);
+  }
+
+  String formattedLockRemaining(DateTime now) {
+    final dur = remainingLockDuration(now);
+    if (dur <= Duration.zero) return 'Unlocked';
+    final h = dur.inHours;
+    final m = dur.inMinutes % 60;
+    if (h > 0) return '${h}h ${m}m remaining';
+    return '${m}m ${dur.inSeconds % 60}s remaining';
+  }
+
+  String get scheduleWindowLabel {
+    String fmt(int h, int m) {
+      final hr = h % 12 == 0 ? 12 : h % 12;
+      final ap = h >= 12 ? 'PM' : 'AM';
+      return '$hr:${m.toString().padLeft(2, '0')} $ap';
+    }
+    return '${fmt(scheduleStartHour, scheduleStartMinute)} – ${fmt(scheduleEndHour, scheduleEndMinute)}';
+  }
 
   String get formattedRemaining {
     final m = (remainingSeconds ~/ 60).toString().padLeft(2, '0');
@@ -1011,6 +905,12 @@ class DetoxModeState {
     int? totalDetoxMinutes,
     int? blocksTriggeredCount,
     List<DetoxSessionRecord>? history,
+    bool? scheduleEnabled,
+    List<int>? scheduleDays,
+    int? scheduleStartHour,
+    int? scheduleStartMinute,
+    int? scheduleEndHour,
+    int? scheduleEndMinute,
   }) =>
       DetoxModeState(
         status: status ?? this.status,
@@ -1026,6 +926,12 @@ class DetoxModeState {
         blocksTriggeredCount:
             blocksTriggeredCount ?? this.blocksTriggeredCount,
         history: history ?? this.history,
+        scheduleEnabled: scheduleEnabled ?? this.scheduleEnabled,
+        scheduleDays: scheduleDays ?? this.scheduleDays,
+        scheduleStartHour: scheduleStartHour ?? this.scheduleStartHour,
+        scheduleStartMinute: scheduleStartMinute ?? this.scheduleStartMinute,
+        scheduleEndHour: scheduleEndHour ?? this.scheduleEndHour,
+        scheduleEndMinute: scheduleEndMinute ?? this.scheduleEndMinute,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1040,6 +946,12 @@ class DetoxModeState {
         'totalDetoxMinutes': totalDetoxMinutes,
         'blocksTriggeredCount': blocksTriggeredCount,
         'history': history.map((h) => h.toJson()).toList(),
+        'scheduleEnabled': scheduleEnabled,
+        'scheduleDays': scheduleDays,
+        'scheduleStartHour': scheduleStartHour,
+        'scheduleStartMinute': scheduleStartMinute,
+        'scheduleEndHour': scheduleEndHour,
+        'scheduleEndMinute': scheduleEndMinute,
       };
 
   factory DetoxModeState.fromJson(Map<String, dynamic> json) => DetoxModeState(
@@ -1049,7 +961,7 @@ class DetoxModeState {
         ),
         blockMode: DetoxBlockMode.values.firstWhere(
           (m) => m.name == json['blockMode'],
-          orElse: () => DetoxBlockMode.softBlock,
+          orElse: () => DetoxBlockMode.hardBlock,
         ),
         configuredMinutes: json['configuredMinutes'] as int? ?? 45,
         remainingSeconds: json['remainingSeconds'] as int? ??
@@ -1066,6 +978,14 @@ class DetoxModeState {
         history: (json['history'] as List<dynamic>? ?? const [])
             .map((e) => DetoxSessionRecord.fromJson(e as Map<String, dynamic>))
             .toList(),
+        scheduleEnabled: json['scheduleEnabled'] as bool? ?? false,
+        scheduleDays: (json['scheduleDays'] as List<dynamic>? ?? const [1, 2, 3, 4, 5])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        scheduleStartHour: json['scheduleStartHour'] as int? ?? 9,
+        scheduleStartMinute: json['scheduleStartMinute'] as int? ?? 0,
+        scheduleEndHour: json['scheduleEndHour'] as int? ?? 17,
+        scheduleEndMinute: json['scheduleEndMinute'] as int? ?? 0,
       );
 }
 

@@ -4,9 +4,9 @@ import '../models/models.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 
-/// Dedicated Fullscreen Focus & Research Session experience.
-/// Users can stay immersed with live timer, task/project, goals, and milestones,
-/// or minimize to an always-visible floating timer bubble.
+/// Dedicated Fullscreen Unified Research Mode experience.
+/// Users can stay immersed with live timer, task/project, goal, and optional
+/// checkable milestones, or minimize to the OS-level always-on-top floating timer.
 class FocusFullscreenScreen extends StatelessWidget {
   const FocusFullscreenScreen({super.key});
 
@@ -20,7 +20,6 @@ class FocusFullscreenScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final provider = context.watch<AuraProvider>();
     final aura = context.aura;
-    final isResearch = provider.isActiveSessionResearch;
     final rm = provider.researchMode;
     final fs = provider.focusSettings;
     final focusedTask = provider.focusedTask;
@@ -59,18 +58,14 @@ class FocusFullscreenScreen extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              isResearch
-                                  ? Icons.science_rounded
-                                  : Icons.timer_rounded,
+                            const Icon(
+                              Icons.science_rounded,
                               size: 16,
                               color: Colors.white,
                             ),
                             const SizedBox(width: 6),
                             Text(
-                              isResearch
-                                  ? 'RESEARCH SESSION'
-                                  : fs.mode.label.toUpperCase(),
+                              'RESEARCH MODE · ${fs.mode.label.toUpperCase()}',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11.5,
@@ -96,49 +91,30 @@ class FocusFullscreenScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 28),
 
-                  // Research Project or Focus Task Header
-                  if (isResearch) ...[
-                    Text(
-                      rm.currentProject == 'Not set'
-                          ? 'Active Research Session'
-                          : rm.currentProject,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineMedium
-                          ?.copyWith(color: Colors.white),
+                  // Unified Research Mode Header (Project / Task + Goal)
+                  Text(
+                    focusedTask?.title ??
+                        (rm.currentProject == 'Not set'
+                            ? 'Research Session'
+                            : rm.currentProject),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineMedium
+                        ?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    provider.isSuppressingNotifications
+                        ? 'Goal: ${rm.currentGoal} · Focus Shield Active'
+                        : 'Goal: ${rm.currentGoal}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.88),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Goal: ${rm.currentGoal}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.88),
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ] else ...[
-                    Text(
-                      focusedTask?.title ?? 'Deep Focus Session',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineMedium
-                          ?.copyWith(color: Colors.white),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      provider.isSuppressingNotifications
-                          ? 'Focus Shield Active · Notifications suppressed'
-                          : fs.mode.subtitle,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.85),
-                        fontSize: 14,
-                      ),
-                    ),
-                  ],
+                  ),
 
                   const SizedBox(height: 28),
 
@@ -267,72 +243,70 @@ class FocusFullscreenScreen extends StatelessWidget {
                     ],
                   ),
 
-                  // Research Milestones Checklist inside Fullscreen Research View
-                  if (isResearch) ...[
-                    const SizedBox(height: 28),
-                    Container(
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.16),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.checklist_rounded,
-                                  color: Colors.white, size: 18),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Research Milestones (${rm.milestones.where((m) => m.isCompleted).length}/${rm.milestones.length})',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          if (rm.milestones.isEmpty)
-                            Text(
-                              'No milestones added yet. Add milestones in Focus → Research Mode to check them off during sessions.',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.78),
-                                fontSize: 13,
-                              ),
-                            )
-                          else
-                            ...rm.milestones.map(
-                              (m) => CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                value: m.isCompleted,
-                                activeColor: const Color(0xFF34D399),
-                                checkColor: Colors.black,
-                                side: const BorderSide(color: Colors.white70),
-                                title: Text(
-                                  m.title,
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    decoration: m.isCompleted
-                                        ? TextDecoration.lineThrough
-                                        : null,
-                                  ),
-                                ),
-                                onChanged: (_) =>
-                                    provider.toggleResearchMilestone(m.id),
-                              ),
-                            ),
-                        ],
+                  // Optional Research Milestones Checklist inside Fullscreen View
+                  const SizedBox(height: 28),
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
                       ),
                     ),
-                  ],
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.checklist_rounded,
+                                color: Colors.white, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Milestones (${rm.milestones.where((m) => m.isCompleted).length}/${rm.milestones.length})',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (rm.milestones.isEmpty)
+                          Text(
+                            'No milestones added yet. Add optional milestones in Research Mode to check them off during sessions.',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.78),
+                              fontSize: 13,
+                            ),
+                          )
+                        else
+                          ...rm.milestones.map(
+                            (m) => CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: m.isCompleted,
+                              activeColor: const Color(0xFF34D399),
+                              checkColor: Colors.black,
+                              side: const BorderSide(color: Colors.white70),
+                              title: Text(
+                                m.title,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  decoration: m.isCompleted
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
+                              onChanged: (_) =>
+                                  provider.toggleResearchMilestone(m.id),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),

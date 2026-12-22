@@ -2,6 +2,8 @@ package com.auraday.auraday
 
 import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -10,9 +12,12 @@ import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -26,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     private val oauthChannelName = "com.auraday/oauth_callback"
     private val deviceChannelName = "com.koshira.app/device"
+    private val osOverlayChannelName = "com.koshira.app/os_overlay"
     private val micStreamChannelName = "com.koshira.app/mic_stream"
     private var oauthChannel: MethodChannel? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
@@ -82,32 +88,130 @@ class MainActivity : FlutterActivity() {
                     ) == PackageManager.PERMISSION_GRANTED
                     result.success(granted)
                 }
-                "startWakeWordForegroundService" -> {
-                    val phrase = call.argument<String>("wakePhrase") ?: "Hey Koshira"
-                    val hasMic = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (!hasMic) {
-                        result.success(false)
-                    } else {
-                        try {
-                            val svc = Intent(this, KoshiraWakeWordService::class.java).apply {
-                                putExtra(KoshiraWakeWordService.EXTRA_WAKE_PHRASE, phrase)
-                            }
-                            ContextCompat.startForegroundService(this, svc)
-                            result.success(true)
-                        } catch (_: Exception) {
-                            result.success(false)
-                        }
-                    }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            osOverlayChannelName
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasOverlayPermission" -> {
+                    val ok = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                        Settings.canDrawOverlays(this)
+                    result.success(ok)
                 }
-                "stopWakeWordForegroundService" -> {
+                "requestOverlayPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                        !Settings.canDrawOverlays(this)
+                    ) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }
+                    result.success(true)
+                }
+                "hasDetoxAccessPermission" -> {
+                    val accOn = KoshiraDetoxAccessibilityService.instance != null
+                    val usageOn = hasUsageStatsPermission()
+                    result.success(accOn || usageOn)
+                }
+                "requestUsageStatsPermission" -> {
                     try {
-                        stopService(Intent(this, KoshiraWakeWordService::class.java))
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                     } catch (_: Exception) {
                     }
                     result.success(true)
+                }
+                "requestAccessibilityPermission" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                "showFloatingTimer", "updateFloatingTimer" -> {
+                    val timeText = call.argument<String>("timeText") ?: "25:00"
+                    val label = call.argument<String>("label") ?: "Research Mode"
+                    val svc = Intent(this, KoshiraOverlayService::class.java).apply {
+                        action = if (call.method == "showFloatingTimer") {
+                            KoshiraOverlayService.ACTION_SHOW_TIMER
+                        } else {
+                            KoshiraOverlayService.ACTION_UPDATE_TIMER
+                        }
+                        putExtra(KoshiraOverlayService.EXTRA_TIME_TEXT, timeText)
+                        putExtra(KoshiraOverlayService.EXTRA_LABEL, label)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, svc)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "hideFloatingTimer" -> {
+                    val svc = Intent(this, KoshiraOverlayService::class.java).apply {
+                        action = KoshiraOverlayService.ACTION_HIDE_TIMER
+                    }
+                    try {
+                        startService(svc)
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                "syncDetoxNativeConfig" -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    val blocked = call.argument<List<String>>("blockedTokens") ?: emptyList()
+                    val goal = call.argument<String>("goal") ?: "Stay focused on your goal."
+                    getSharedPreferences(
+                        KoshiraDetoxAccessibilityService.PREFS_NAME,
+                        Context.MODE_PRIVATE
+                    ).edit()
+                        .putBoolean(KoshiraDetoxAccessibilityService.KEY_ACTIVE, active)
+                        .putStringSet(
+                            KoshiraDetoxAccessibilityService.KEY_BLOCKED_TOKENS,
+                            blocked.toSet()
+                        )
+                        .putString(KoshiraDetoxAccessibilityService.KEY_GOAL, goal)
+                        .apply()
+
+                    val svc = Intent(this, KoshiraOverlayService::class.java).apply {
+                        action = if (active) {
+                            KoshiraOverlayService.ACTION_START_DETOX_WATCH
+                        } else {
+                            KoshiraOverlayService.ACTION_STOP_DETOX_WATCH
+                        }
+                    }
+                    try {
+                        if (active) {
+                            ContextCompat.startForegroundService(this, svc)
+                        } else {
+                            startService(svc)
+                        }
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                "showDetoxCountdownAndKill" -> {
+                    val target = call.argument<String>("targetName") ?: "Blocked App"
+                    val msg = call.argument<String>("message")
+                        ?: "Stay focused. Your future self will thank you."
+                    val sec = call.argument<Int>("countdownSeconds") ?: 5
+                    val svc = Intent(this, KoshiraOverlayService::class.java).apply {
+                        action = KoshiraOverlayService.ACTION_SHOW_DETOX
+                        putExtra(KoshiraOverlayService.EXTRA_TARGET, target)
+                        putExtra(KoshiraOverlayService.EXTRA_MESSAGE, msg)
+                        putExtra(KoshiraOverlayService.EXTRA_COUNTDOWN, sec)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, svc)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -372,6 +476,29 @@ class MainActivity : FlutterActivity() {
             }
             pendingSpeechResult?.success(spoken)
             pendingSpeechResult = null
+        }
+    }
+
+    private fun hasUsageStatsPermission(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
         }
     }
 

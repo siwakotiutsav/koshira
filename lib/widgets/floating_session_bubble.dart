@@ -25,20 +25,16 @@ class FloatingSessionBubble extends StatelessWidget {
     final detoxActive = provider.detoxMode.status == DetoxStatus.active;
     if (!focusRunning && !detoxActive) return const SizedBox.shrink();
 
-    final isResearch = provider.isActiveSessionResearch;
     final label = focusRunning
-        ? (isResearch
-            ? (provider.researchMode.currentProject == 'Not set'
+        ? (provider.focusedTask?.title ??
+            (provider.researchMode.currentProject == 'Not set'
                 ? 'Research'
-                : provider.researchMode.currentProject)
-            : (provider.focusedTask?.title ?? 'Focus'))
+                : provider.researchMode.currentProject))
         : 'Detox Active';
     final timerText = focusRunning
         ? _fmt(provider.focusRemainingSeconds)
         : provider.detoxMode.formattedRemaining;
-    final icon = focusRunning
-        ? (isResearch ? Icons.science_rounded : Icons.timer_rounded)
-        : Icons.shield_rounded;
+    final icon = focusRunning ? Icons.science_rounded : Icons.shield_rounded;
     final bgColor = focusRunning
         ? aura.primaryAccent
         : const Color(0xFF059669);
@@ -52,7 +48,7 @@ class FloatingSessionBubble extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         onTap: () {
           if (focusRunning) {
-            provider.openFullscreenSession(isResearch: isResearch);
+            provider.openFullscreenSession(isResearch: true);
           } else {
             onOpenFocusTab();
           }

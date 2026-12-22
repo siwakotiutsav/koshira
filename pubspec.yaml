@@ -1,7 +1,7 @@
 name: auraday
 description: "Koshira — Daily Todo & AI Companion. Plan. Focus. Achieve."
 publish_to: 'none'
-version: 4.1.6+22
+version: 4.5.0+23
 
 environment:
   sdk: ^3.14.3
@@ -18,7 +18,7 @@ dependencies:
   url_launcher: ^6.3.1
   crypto: ^3.0.6
   flutter_tts: ^4.2.0
-  sherpa_onnx: ^2.0.4
+  flutter_secure_storage: ^9.2.4
   ffi: ^2.1.0
   intl: ^0.20.2
   uuid: ^4.5.1
@@ -36,10 +36,6 @@ flutter:
     - assets/icon/koshira_icon.png
     - assets/icon/koshira_icon_light.png
     - assets/icon/koshira_icon_dark.png
-    - assets/kokoro/
-    - assets/kokoro/voices/
-    - assets/sherpa_kws/
-    - assets/sherpa_asr/
 
 flutter_launcher_icons:
   android: true

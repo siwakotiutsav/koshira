@@ -2,9 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
-import '../config/app_config.dart';
 import '../models/models.dart';
-import 'ai_assistant_service.dart';
 
 class GeminiToolCall {
   final String name;
@@ -58,19 +56,22 @@ class GeminiChatService {
   static const String defaultFreeModel = 'gemini-2.5-flash';
   static const String quotaFallbackModel = 'gemini-2.5-flash-lite';
 
-  /// Determines whether the user's prompt references their Koshira workspace
-  /// so general knowledge questions (e.g. "Explain quantum mechanics") transmit
-  /// ZERO local productivity data to Gemini servers.
-  static bool promptNeedsWorkspaceContext(String prompt) {
-    final lower = prompt.toLowerCase();
+  /// Strictly scopes Koshira AI to productivity requests (Tasks, Calendar,
+  /// Reminders, Research Mode, and Detox Mode). Rejects unrelated general
+  /// trivia, coding, or exam chatbot prompts.
+  static bool isKoshiraProductivityPrompt(String prompt) {
+    final lower = prompt.trim().toLowerCase();
+    if (lower.isEmpty) return false;
     return RegExp(
-      r'\b(my\s+(task|tasks|todo|to-do|day|week|calendar|schedule|meeting|meetings|reminder|reminders|habit|habits|focus|research|detox|deadline|agenda|plan|project)|'
-      r'create\s+(a\s+)?(task|reminder|event|meeting|habit|focus|research|detox)|'
-      r'(delete|remove|complete|finish|mark|reschedule|move|snooze|prioritize|edit)\s+(all\s+|my\s+|the\s+|this\s+)?(task|tasks|reminder|reminders|event|meeting|habit)|'
-      r'start\s+(a\s+)?(focus|pomodoro|detox|research)|stop\s+(my\s+)?(focus|detox)|'
-      r'plan\s+my\s+(day|week)|summarize\s+(my|tomorrow)|what.?s\s+on\s+my|overdue|milestones)\b',
+      r'\b(task|tasks|todo|to-do|subtask|subtasks|my\s+day|my\s+week|calendar|schedule|scheduling|meeting|meetings|event|events|agenda|'
+      r'reminder|reminders|remind|snooze|habit|habits|streak|'
+      r'focus|pomodoro|deep\s+work|research|milestone|milestones|detox|block\s+list|blocklist|cold\s*turkey|'
+      r'deadline|deadlines|overdue|priorit|plan\s+(my|today|this)|summarize\s+tomorrow|reschedule|briefing)\b',
     ).hasMatch(lower);
   }
+
+  static bool promptNeedsWorkspaceContext(String prompt) =>
+      isKoshiraProductivityPrompt(prompt);
 
   /// Tools that perform destructive or significant state changes and MUST
   /// pause for explicit user confirmation before mutating Koshira data.
@@ -518,9 +519,9 @@ class GeminiChatService {
     return lines.join('\n');
   }
 
-  /// Sends a general-purpose or productivity prompt to the configured AI
-  /// provider with conversation history, SSE streaming (for Gemini), and
-  /// structured function calling when relevant.
+  /// Sends a strictly productivity-scoped request to Google Gemini (BYOK) with
+  /// structured function calling across Tasks, Calendar, Reminders, Research Mode
+  /// & Detox Mode, SSE streaming, and 429 flash-lite fallback.
   static Future<GeminiTurnResult> sendChatTurn({
     required String userPrompt,
     required List<AiChatMessage> history,
@@ -534,106 +535,74 @@ class GeminiChatService {
     void Function(String accumulatedText)? onStreamDelta,
   }) async {
     final trimmed = userPrompt.trim();
-    final needsContext = promptNeedsWorkspaceContext(trimmed);
 
-    // Respect Local Only privacy mode strictly
-    if (privacyMode == ExecutionPrivacyMode.localOnly &&
-        !settings.provider.isLocalOffline) {
+    // Requirement 2: Strip general-purpose chatbot behavior — strictly Koshira productivity!
+    if (!isKoshiraProductivityPrompt(trimmed)) {
       return const GeminiTurnResult(
-        providerUsed: 'Local Only Privacy Mode',
-        error:
-            'Local Only mode blocks cloud AI requests. Switch to Hybrid or Cloud Enhanced in AI Settings (or select Ollama / Local NPU) to answer general questions.',
+        providerUsed: 'Koshira Productivity Assistant',
+        text:
+            'Koshira Assistant is scoped strictly to your productivity workspace (Tasks, Calendar, Reminders, Research Mode, and Detox Mode).\n\n'
+            'Try commands like:\n'
+            '• "Plan my week" or "Review my day"\n'
+            '• "Create a task to submit lab report tomorrow"\n'
+            '• "Start a 50 minute research session"\n'
+            '• "Start Detox Mode for 45 minutes"',
       );
     }
 
-    final apiKey = settings.activeApiKey.isNotEmpty
-        ? settings.activeApiKey
-        : (settings.provider == AiProviderType.gemini
-            ? AppConfig.defaultGeminiApiKey
-            : '');
-
-    if (settings.provider.requiresApiKey && apiKey.trim().isEmpty) {
-      return GeminiTurnResult(
-        providerUsed: settings.provider.label,
+    // Respect Local Only privacy mode strictly
+    if (privacyMode == ExecutionPrivacyMode.localOnly) {
+      return const GeminiTurnResult(
+        providerUsed: 'Local Only Privacy Mode',
         error:
-            'Add your free ${settings.provider.label} API key in AI Settings (aistudio.google.com for Gemini) to enable full conversational AI.',
+            'Local Only mode blocks cloud Gemini calls. Switch to Hybrid in Settings to use Gemini with your API key.',
+      );
+    }
+
+    final apiKey = settings.geminiApiKey.trim();
+    if (apiKey.isEmpty) {
+      return const GeminiTurnResult(
+        providerUsed: 'Google Gemini (BYOK)',
+        error:
+            'Add your free Google AI Studio API key (aistudio.google.com) in Settings → AI & Voice to enable Gemini productivity planning.',
       );
     }
 
     final systemPrompt = [
-      'You are Koshira, a helpful, intelligent general-purpose AI assistant and personal productivity companion.',
-      'Answer ANY general question clearly and thoughtfully (science, physics, coding, research concepts, presentations, exam preparation, writing, brainstorming, etc.).',
-      'When the user asks to create, edit, complete, delete, reschedule, prioritize, or review Koshira Tasks, Calendar events, Reminders, Focus sessions, Research projects, or Detox sessions, call the provided structured functions rather than claiming you already modified their app.',
-      if (needsContext)
-        '\nScoped Koshira Workspace Context (shared ONLY because this request references your workspace):\n'
-            '${_buildScopedWorkspaceContext(prompt: trimmed, todos: todos, events: events, reminders: reminders, research: research, detox: detox)}',
+      'You are the Koshira Productivity Assistant.',
+      'Your scope is STRICTLY limited to Koshira productivity workflows: Tasks, Calendar, Reminders, Research Mode (unified focus timer + goals + milestones), and Detox Mode.',
+      'Politely refuse unrelated trivia, general chat, coding help, or non-productivity questions.',
+      'Use the provided structured function declarations whenever the user asks to create, edit, complete, delete, reschedule, prioritize, or start/stop sessions.',
+      '\nScoped Koshira Workspace Context:\n'
+          '${_buildScopedWorkspaceContext(prompt: trimmed, todos: todos, events: events, reminders: reminders, research: research, detox: detox)}',
     ].join('\n');
 
-    // Gemini native path: SSE streaming + structured function calling + 429 fallback
-    if (settings.provider == AiProviderType.gemini) {
-      final primaryModel =
-          settings.model.trim().isEmpty ? defaultFreeModel : settings.model.trim();
-      var res = await _callGeminiStreaming(
-        model: primaryModel,
-        apiKey: apiKey.trim(),
+    final primaryModel =
+        settings.model.trim().isEmpty ? defaultFreeModel : settings.model.trim();
+    var res = await _callGeminiStreaming(
+      model: primaryModel,
+      apiKey: apiKey,
+      systemPrompt: systemPrompt,
+      history: history,
+      userPrompt: trimmed,
+      includeTools: true,
+      sentLocalContext: true,
+      onStreamDelta: onStreamDelta,
+    );
+
+    if (res.isQuotaError && primaryModel != quotaFallbackModel) {
+      res = await _callGeminiStreaming(
+        model: quotaFallbackModel,
+        apiKey: apiKey,
         systemPrompt: systemPrompt,
         history: history,
         userPrompt: trimmed,
-        includeTools: needsContext,
-        sentLocalContext: needsContext,
+        includeTools: true,
+        sentLocalContext: true,
         onStreamDelta: onStreamDelta,
       );
-
-      // Automatic quota recovery: if 429 on primary model, retry once on gemini-2.5-flash-lite
-      if (res.isQuotaError && primaryModel != quotaFallbackModel) {
-        res = await _callGeminiStreaming(
-          model: quotaFallbackModel,
-          apiKey: apiKey.trim(),
-          systemPrompt: systemPrompt,
-          history: history,
-          userPrompt: trimmed,
-          includeTools: needsContext,
-          sentLocalContext: needsContext,
-          onStreamDelta: onStreamDelta,
-        );
-      }
-      return res;
     }
-
-    // Other configured providers (OpenRouter, OpenAI, Ollama, Local NPU)
-    try {
-      final client = AiAssistantService.clientFor(settings.provider);
-      final transcriptHistory = history
-          .take(6)
-          .map((m) => '${m.isUser ? "User" : "Assistant"}: ${m.text}')
-          .join('\n');
-      final fullPrompt = transcriptHistory.isEmpty
-          ? trimmed
-          : 'Recent conversation:\n$transcriptHistory\n\nUser: $trimmed';
-
-      final r = await client.complete(
-        systemPrompt: systemPrompt,
-        userPrompt: fullPrompt,
-        model: settings.model,
-        apiKey: apiKey.trim(),
-        baseUrl: settings.provider == AiProviderType.localNpu
-            ? settings.localNpuBaseUrl
-            : settings.ollamaBaseUrl,
-      );
-      onStreamDelta?.call(r.text);
-      return GeminiTurnResult(
-        text: r.text,
-        providerUsed: '${settings.provider.label} (${settings.model})',
-        estimatedTokens: r.tokens,
-        sentLocalContext: needsContext,
-      );
-    } catch (e) {
-      return GeminiTurnResult(
-        providerUsed: settings.provider.label,
-        isNetworkError: true,
-        error: 'Could not reach ${settings.provider.label}: $e',
-      );
-    }
+    return res;
   }
 
   static Future<GeminiTurnResult> _callGeminiStreaming({

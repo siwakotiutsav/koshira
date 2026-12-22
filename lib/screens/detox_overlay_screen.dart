@@ -9,10 +9,9 @@ import '../theme/aura_theme.dart';
 /// is accessed during an active Detox session.
 ///
 /// Supports:
-/// - **Soft Block Mode**: 10-second mindful countdown + motivational coaching,
-///   then allows continuing if desired.
-/// - **Hard Block Mode**: Firm, encouraging fullscreen lock showing remaining
-///   time, goal, and current focus session — no immediate bypass.
+/// - **Soft Block Mode**: 5-second countdown + motivational coaching.
+/// - **Hard Block Mode**: Firm fullscreen lock showing 5-second auto-close
+///   countdown, remaining time, goal, and current Research session.
 class DetoxOverlayScreen extends StatefulWidget {
   final String blockedTarget;
   final VoidCallback onReturnToGoal;
@@ -34,7 +33,7 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
     'Finish the current session first.',
   ];
 
-  int _countdown = 10;
+  int _countdown = 5;
   Timer? _timer;
 
   @override
@@ -66,11 +65,12 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
     final aura = context.aura;
     final dm = provider.detoxMode;
     final isHard = dm.blockMode == DetoxBlockMode.hardBlock;
-    final msgIndex = (10 - _countdown) % _softMessages.length;
+    final msgIndex = (5 - _countdown) % _softMessages.length;
     final currentSessionLabel = provider.isFocusRunning
-        ? (provider.isActiveSessionResearch
-            ? 'Research: ${provider.researchMode.currentProject}'
-            : (provider.focusedTask?.title ?? provider.focusSettings.mode.label))
+        ? (provider.focusedTask?.title ??
+            (provider.researchMode.currentProject == 'Not set'
+                ? 'Research Mode'
+                : 'Research: ${provider.researchMode.currentProject}'))
         : 'Detox Session (${dm.configuredMinutes} min)';
 
     return Material(
@@ -174,7 +174,7 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
                     const SizedBox(height: 16),
 
                     if (!isHard) ...[
-                      // Soft Block: 10-second mindful countdown + motivational message
+                      // Soft Block: 5-second countdown + motivational message
                       SizedBox(
                         width: 96,
                         height: 96,
@@ -185,7 +185,7 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
                               width: 92,
                               height: 92,
                               child: CircularProgressIndicator(
-                                value: _countdown / 10.0,
+                                value: _countdown / 5.0,
                                 strokeWidth: 7,
                                 backgroundColor:
                                     Colors.white.withValues(alpha: 0.2),
@@ -216,15 +216,55 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
                         ),
                       ),
                     ] else ...[
-                      // Hard Block: Supportive, firm coaching with session details
+                      // Hard Block: 5-second auto-close countdown + firm coaching
+                      SizedBox(
+                        width: 78,
+                        height: 78,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            SizedBox(
+                              width: 74,
+                              height: 74,
+                              child: CircularProgressIndicator(
+                                value: _countdown / 5.0,
+                                strokeWidth: 6,
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.2),
+                                valueColor:
+                                    const AlwaysStoppedAnimation(Colors.white),
+                              ),
+                            ),
+                            Text(
+                              '${_countdown}s',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Blocked app — returning to Home / closing in ${_countdown}s',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.92),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
                       const Text(
                         'You committed to this focus session.\nStay on track. Return to your goal.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: Colors.white,
-                          fontSize: 17,
+                          fontSize: 15.5,
                           fontWeight: FontWeight.w600,
-                          height: 1.45,
+                          height: 1.35,
                         ),
                       ),
                     ],

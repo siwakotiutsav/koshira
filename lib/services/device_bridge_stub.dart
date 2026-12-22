@@ -32,17 +32,6 @@ class DeviceBridge {
 
   static Future<bool> hasMicrophonePermission() async => false;
 
-  static Future<bool> startWakeWordForegroundService(String wakePhrase) async =>
-      false;
-
-  static Future<void> stopWakeWordForegroundService() async {}
-
-  static ({bool supported, String description}) backgroundWakeWordCapability() =>
-      (
-        supported: false,
-        description: 'Push-to-Talk is available on this platform.',
-      );
-
   static Future<String?> listenOnce({String prompt = 'Listening for Koshira...'}) async =>
       null;
 

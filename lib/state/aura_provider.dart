@@ -14,12 +14,12 @@ import '../services/ics_import_service.dart';
 import '../services/koshira_voice_service.dart';
 import '../services/morning_briefing_service.dart';
 import '../services/natural_language_parser.dart';
-import '../services/offline_asr_service.dart';
+import '../services/os_overlay_bridge.dart';
 import '../services/productivity_command_engine.dart';
 import '../services/reminder_service.dart';
+import '../services/secure_key_storage.dart';
 import '../services/storage_service.dart';
 import '../services/update_service.dart';
-import '../services/wake_word_service.dart';
 import '../services/weather_service.dart';
 import '../theme/aura_theme.dart';
 
@@ -27,10 +27,12 @@ enum FocusPhase { focus, shortBreak, longBreak }
 
 class AuraProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
+  final SecureKeyStorage _secureKeys = SecureKeyStorage();
   final KoshiraVoiceService voiceService = KoshiraVoiceService();
-  final OfflineAsrService offlineAsr = OfflineAsrService();
-  final WakeWordService wakeWordService = WakeWordService();
   final Uuid _uuid = const Uuid();
+  bool _isHydrating = true;
+  bool _isAppBackgrounded = false;
+  DateTime _lastOsDetoxTriggerAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool _isLoaded = false;
   bool get isLoaded => _isLoaded;
@@ -173,7 +175,6 @@ class AuraProvider extends ChangeNotifier {
   bool get isSpeaking => voiceService.isSpeaking;
   bool get isSpeechPaused => voiceService.isPaused;
   int get queuedSpeechCount => voiceService.queuedCount;
-  KokoroReadinessState get kokoroReadiness => voiceService.kokoroReadiness;
   SpeechErrorState? get lastSpeechError => voiceService.lastSpeechError;
   bool get isListeningVoice => _isListeningVoice;
   String get voiceStatusMessage => _voiceStatusMessage;
@@ -181,11 +182,6 @@ class AuraProvider extends ChangeNotifier {
   VoicePipelineStage get voicePipelineStage => _voicePipelineStage;
   double _micActivityLevel = 0.0;
   double get micActivityLevel => _micActivityLevel;
-  String _livePartialTranscript = '';
-  String get livePartialTranscript => _livePartialTranscript;
-  String? _pendingVoiceTranscript;
-  String? get pendingVoiceTranscript => _pendingVoiceTranscript;
-  bool get isWakeWordListening => wakeWordService.isActive;
   final List<AiChatMessage> _chatMessages = [];
   List<AiChatMessage> get chatMessages => List.unmodifiable(_chatMessages);
   PendingAiAction? _pendingAiAction;
@@ -194,6 +190,11 @@ class AuraProvider extends ChangeNotifier {
   GeminiModelCheckResult? get lastModelCheck => _lastModelCheck;
   bool _isCheckingGeminiModels = false;
   bool get isCheckingGeminiModels => _isCheckingGeminiModels;
+  bool get isDetoxColdTurkeyLocked =>
+      _detoxMode.isColdTurkeyLockedAt(DateTime.now());
+  String get detoxLockRemainingLabel =>
+      _detoxMode.formattedLockRemaining(DateTime.now());
+  bool get isAppBackgrounded => _isAppBackgrounded;
   bool get isFocusSessionFullscreen => _isFocusSessionFullscreen;
   bool get isActiveSessionResearch => _isActiveSessionResearch;
   String? get activeDetoxBlockedTarget => _activeDetoxBlockedTarget;
@@ -335,18 +336,7 @@ class AuraProvider extends ChangeNotifier {
 
   AuraProvider() {
     voiceService.onStateChanged = notifyListeners;
-    voiceService.onPlaybackActiveChanged = (isPlaying) {
-      // Echo suppression: never let Koshira's spoken audio trigger wake-word detection
-      wakeWordService.setSuppressed(isPlaying);
-      if (isPlaying) {
-        _voicePipelineStage = VoicePipelineStage.speaking;
-      } else if (_voicePipelineStage == VoicePipelineStage.speaking) {
-        _voicePipelineStage = wakeWordService.isActive
-            ? VoicePipelineStage.wakeListening
-            : VoicePipelineStage.idle;
-      }
-      notifyListeners();
-    };
+    OsOverlayBridge.setOnWindowMinimizedChanged(_handleOsBackgroundChanged);
   }
 
   Future<void> initialize({
@@ -355,8 +345,19 @@ class AuraProvider extends ChangeNotifier {
     bool skipTour = false,
   }) async {
     if (_isLoaded) return;
+    _isHydrating = true;
 
     await _loadOrSeedData();
+
+    // STARTUP AUTO-SPEAKING BUG FIX:
+    // Mark all already-past-due persisted reminders as dispatched BEFORE starting
+    // the 1s ticker so old "Focus Session Start" / task reminders NEVER auto-speak on launch!
+    for (final rem in _reminders) {
+      if (rem.isDueNow) {
+        _dispatchedReminderIds.add(rem.id);
+      }
+    }
+
     if (skipWelcome) {
       _hasCompletedWelcome = true;
       _hasCompletedProductTour = true;
@@ -364,19 +365,14 @@ class AuraProvider extends ChangeNotifier {
       _hasCompletedProductTour = true;
     }
     _isLoaded = true;
+    _isHydrating = false;
     notifyListeners();
 
     _startAlarmClockTicker();
 
-    // Preload Kokoro asynchronously on startup ONLY when a Kokoro voice is selected.
-    // When Device Voice is selected, Kokoro is NEVER initialized.
-    if (_voicePrefs.voiceType.isKokoroOffline) {
-      unawaited(voiceService.syncPreloadForSettings(_voicePrefs));
-    }
-
-    // Resume wake-word detection ONLY if user previously enabled it and granted mic access.
-    if (_voicePrefs.wakeWordEnabled && _permissions.microphoneEnabled) {
-      unawaited(startWakeWordDetection());
+    // If user is currently inside a Scheduled Cold-Turkey Detox window, enforce silently!
+    if (_detoxMode.isColdTurkeyLockedAt(DateTime.now())) {
+      await _activateColdTurkeyWindowSilently();
     }
 
     if (fetchLiveWeather) {
@@ -391,46 +387,54 @@ class AuraProvider extends ChangeNotifier {
     }
   }
 
-  /// Coordinates OS lifecycle transitions for Kokoro preloading & wake-word mic:
-  /// - Mobile (Android/iOS): releases Kokoro on background, re-warms on resume.
-  /// - Desktop (Windows/macOS/Linux): preserves warm Kokoro while minimized (0% idle CPU).
-  /// - Microphone: never listens secretly in the background unless explicitly opted in.
-  Future<void> handleAppLifecycleState(AppLifecycleState state) async {
-    final isForeground = state == AppLifecycleState.resumed;
-    final isDetached = state == AppLifecycleState.detached;
-
-    await voiceService.handleLifecycle(
-      isForeground: isForeground,
-      isDetached: isDetached,
-      settings: _voicePrefs,
-    );
-
-    if (isDetached) {
-      await stopWakeWordDetection();
-      await DeviceBridge.stopWakeWordForegroundService();
-      return;
-    }
-
-    if (_voicePrefs.wakeWordEnabled && _permissions.microphoneEnabled) {
-      if (!isForeground && !_voicePrefs.backgroundWakeWordEnabled) {
-        await stopWakeWordDetection();
-      } else if (!isForeground && _voicePrefs.backgroundWakeWordEnabled) {
-        await DeviceBridge.startWakeWordForegroundService(
-          _voicePrefs.wakePhrase,
-        );
-      } else if (isForeground) {
-        await DeviceBridge.stopWakeWordForegroundService();
-        if (!wakeWordService.isActive) {
-          unawaited(startWakeWordDetection());
-        }
-      }
-    }
+  String _formatTimerMMSS(int totalSeconds) {
+    final m = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
-  Future<void> handleMemoryPressure() async {
-    await voiceService.kokoro.releaseIdleResources();
+  String get _activeResearchOverlayLabel {
+    if (focusedTask != null) return focusedTask!.title;
+    if (_researchMode.currentProject != 'Not set' &&
+        _researchMode.currentProject.trim().isNotEmpty) {
+      return _researchMode.currentProject;
+    }
+    return 'Research Mode';
+  }
+
+  void _handleOsBackgroundChanged(bool backgrounded) {
+    _isAppBackgrounded = backgrounded;
+    if (backgrounded) {
+      if (_isFocusRunning) {
+        unawaited(
+          OsOverlayBridge.showFloatingTimer(
+            timeText: _formatTimerMMSS(_focusRemainingSeconds),
+            label: _activeResearchOverlayLabel,
+          ),
+        );
+      }
+    } else {
+      unawaited(OsOverlayBridge.hideFloatingTimer());
+    }
     notifyListeners();
   }
+
+  /// Coordinates OS lifecycle transitions (Android/iOS backgrounding & Windows minimize).
+  /// Strictly NEVER auto-speaks on resume or lifecycle transitions.
+  Future<void> handleAppLifecycleState(AppLifecycleState state) async {
+    if (state == AppLifecycleState.detached) {
+      await OsOverlayBridge.hideFloatingTimer();
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _handleOsBackgroundChanged(true);
+    } else if (state == AppLifecycleState.resumed) {
+      _handleOsBackgroundChanged(false);
+    }
+  }
+
+  Future<void> handleMemoryPressure() async {}
 
   Future<void> _loadOrSeedData() async {
     final prefs = await _storage.loadPrefs();
@@ -500,8 +504,19 @@ class AuraProvider extends ChangeNotifier {
     }
 
     final savedAi = await _storage.loadAiSettings();
+    final secureGeminiKey = await _secureKeys.readGeminiApiKey();
     if (savedAi != null) {
-      _aiSettings = AiSettings.fromJson(savedAi);
+      final parsed = AiSettings.fromJson(savedAi);
+      if (secureGeminiKey.isEmpty && parsed.geminiApiKey.trim().isNotEmpty) {
+        // One-time migration: move legacy plaintext key into platform secure storage
+        await _secureKeys.writeGeminiApiKey(parsed.geminiApiKey.trim());
+        _aiSettings = parsed;
+        await _storage.saveAiSettings(_aiSettings.toJson());
+      } else {
+        _aiSettings = parsed.copyWith(geminiApiKey: secureGeminiKey);
+      }
+    } else if (secureGeminiKey.isNotEmpty) {
+      _aiSettings = _aiSettings.copyWith(geminiApiKey: secureGeminiKey);
     }
 
     final savedCalColors = await _storage.loadCalendarColors();
@@ -1164,15 +1179,22 @@ class AuraProvider extends ChangeNotifier {
               quietHours: _quietHours,
             ),
           );
-          final shouldSpeakRem = (rem.type == ReminderType.meeting &&
-                  _voicePrefs.speakMeetingReminders) ||
-              (rem.type != ReminderType.meeting &&
-                  _voicePrefs.speakTaskReminders);
+          final shouldSpeakRem = !_isHydrating &&
+              ((rem.type == ReminderType.meeting &&
+                      _voicePrefs.speakMeetingReminders) ||
+                  (rem.type != ReminderType.meeting &&
+                      _voicePrefs.speakTaskReminders));
           if (shouldSpeakRem) {
             unawaited(speakReminder(rem));
           }
           notifyListeners();
         }
+      }
+
+      // Enforce Scheduled Cold-Turkey Lock automatically whenever entering the window
+      if (_detoxMode.isColdTurkeyLockedAt(now) &&
+          _detoxMode.status != DetoxStatus.active) {
+        unawaited(_activateColdTurkeyWindowSilently());
       }
     });
   }
@@ -1240,90 +1262,62 @@ class AuraProvider extends ChangeNotifier {
     );
   }
 
-  // --- Unified Voice System (Centralized SpeechManager + Preloaded Kokoro TTS) ---
-
-  /// Only returns true if the user actually enabled at least one spoken readout
-  /// feature — selecting Kokoro by itself NEVER fires unexpected chatter.
-  bool get _hasVoiceReadoutsActive =>
-      _voicePrefs.speakMorningBriefing ||
-      _voicePrefs.speakAssistantReplies ||
-      _voicePrefs.speakTaskReminders ||
-      _voicePrefs.speakMeetingReminders;
+  // --- Unified Voice System (Gemini Multimodal Live BYOK + Device Voice Default) ---
 
   Future<void> updateVoicePrefs(KoshiraVoiceSettings next) async {
-    final prev = _voicePrefs;
     _voicePrefs = next;
     notifyListeners();
     await _storage.saveKoshiraVoice(_voicePrefs.toJson());
-
-    // Keep Kokoro preloading strictly aligned with selected voice type
-    if (prev.voiceType != next.voiceType) {
-      voiceService.clearError();
-      unawaited(voiceService.syncPreloadForSettings(_voicePrefs));
-    }
-
-    // Keep Wake-Word KWS strictly aligned with wakeWordEnabled / phrase changes
-    if (prev.wakeWordEnabled != next.wakeWordEnabled ||
-        (next.wakeWordEnabled &&
-            (prev.wakePhrase != next.wakePhrase ||
-                prev.assistantName != next.assistantName))) {
-      if (next.wakeWordEnabled && _permissions.microphoneEnabled) {
-        unawaited(startWakeWordDetection());
-      } else {
-        await stopWakeWordDetection();
-        await DeviceBridge.stopWakeWordForegroundService();
-      }
-    }
   }
 
-  /// Switches between Device Voice (Default), Koshira Female (af_heart), and
-  /// Koshira Male (am_michael) permanently without speaking unsolicited test phrases.
   Future<void> setVoiceType(KoshiraVoiceType type) async {
-    await voiceService.stop();
-    await updateVoicePrefs(
-      _voicePrefs.copyWith(
-        voiceType: type,
-        voiceChoice: type == KoshiraVoiceType.koshiraFemaleAfHeart
-            ? KoshiraVoiceChoice.bestFemale
-            : type == KoshiraVoiceType.koshiraMaleAmMichael
-                ? KoshiraVoiceChoice.bestMale
-                : _voicePrefs.voiceChoice,
-      ),
-    );
+    voiceService.clearError();
+    await updateVoicePrefs(_voicePrefs.copyWith(voiceType: type));
+    if (voiceService.isSpeaking) {
+      await voiceService.stop();
+    }
   }
 
+  /// Strictly event-driven speech helper: NEVER speaks while hydrating/loading state.
   Future<void> speakText(
     String text, {
     bool enqueue = false,
     String sourceTag = 'general',
-  }) =>
-      voiceService.speak(
-        text,
-        _voicePrefs,
-        enqueue: enqueue,
-        sourceTag: sourceTag,
-      );
+  }) {
+    if (_isHydrating || !_isLoaded) return Future.value();
+    return voiceService.speak(
+      text,
+      _voicePrefs,
+      geminiApiKey: _aiSettings.geminiApiKey,
+      enqueue: enqueue,
+      sourceTag: sourceTag,
+    );
+  }
 
   Future<void> pauseSpeaking() => voiceService.pause();
-
   Future<void> resumeSpeaking() => voiceService.resume();
-
   Future<void> stopSpeaking() => voiceService.stop();
-
   Future<void> cancelAllSpeech() => voiceService.cancelAll();
 
-  Future<void> retryLastSpeech() =>
-      voiceService.retryLast(overrideSettings: _voicePrefs);
+  Future<void> retryLastSpeech() => voiceService.retryLast(
+        overrideSettings: _voicePrefs,
+        overrideGeminiKey: _aiSettings.geminiApiKey,
+      );
 
-  /// User-approved switch to Device Voice when Kokoro reports an error (never automatic).
   Future<void> switchToDeviceVoiceAndRetry() async {
-    await setVoiceType(KoshiraVoiceType.deviceSystem);
-    await voiceService.retryLast(overrideSettings: _voicePrefs);
+    await setVoiceType(KoshiraVoiceType.deviceVoice);
+    await voiceService.retryLast(
+      overrideSettings: _voicePrefs,
+      overrideGeminiKey: '',
+    );
   }
 
   void dismissSpeechError() => voiceService.clearError();
 
-  Future<void> previewVoice() => voiceService.preview(_voicePrefs);
+  Future<void> previewVoice() => voiceService.preview(
+        _voicePrefs,
+        geminiApiKey: _aiSettings.geminiApiKey,
+      );
 
   Future<void> speakMorningBriefing() =>
       speakText(currentBriefingText, sourceTag: 'morning_briefing');
@@ -1335,20 +1329,16 @@ class AuraProvider extends ChangeNotifier {
       );
 
   Future<void> announceResearchSession(String message) async {
-    if (_voicePrefs.speakResearchAnnouncements && _hasVoiceReadoutsActive) {
+    if (_isHydrating || !_isLoaded) return;
+    if (_voicePrefs.speakResearchAnnouncements) {
       await speakText(message, enqueue: true, sourceTag: 'research');
     }
   }
 
   Future<void> announceDetoxMessage(String message) async {
-    if (_voicePrefs.speakDetoxMessages && _hasVoiceReadoutsActive) {
+    if (_isHydrating || !_isLoaded) return;
+    if (_voicePrefs.speakDetoxMessages) {
       await speakText(message, enqueue: true, sourceTag: 'detox');
-    }
-  }
-
-  Future<void> announceFocusNotification(String message) async {
-    if (_voicePrefs.speakFocusNotifications && _hasVoiceReadoutsActive) {
-      await speakText(message, enqueue: true, sourceTag: 'focus');
     }
   }
 
@@ -1367,7 +1357,7 @@ class AuraProvider extends ChangeNotifier {
     );
   }
 
-  // --- Offline Sherpa-ONNX Wake-Word (KWS) & Streaming Speech Recognition (ASR) ---
+  // --- Push-to-Talk Voice Command Capture (Gemini Live BYOK or Native OS STT) ---
 
   Future<bool> requestVoiceAndSpeechPermissions() async {
     final granted = await DeviceBridge.requestVoicePermissions();
@@ -1383,62 +1373,11 @@ class AuraProvider extends ChangeNotifier {
     return granted;
   }
 
-  Future<bool> startWakeWordDetection() async {
-    if (!_voicePrefs.wakeWordEnabled) return false;
-    if (!_permissions.microphoneEnabled) {
-      final hasPerm = await DeviceBridge.hasMicrophonePermission();
-      if (!hasPerm) {
-        _voiceStatusMessage =
-            'Microphone permission is required before enabling wake word.';
-        notifyListeners();
-        return false;
-      }
-    }
-
-    final started = await wakeWordService.start(
-      wakePhrase: _voicePrefs.wakePhrase,
-      assistantName: _voicePrefs.assistantName,
-      onMicLevel: (lvl) {
-        if ((lvl - _micActivityLevel).abs() > 0.03) {
-          _micActivityLevel = lvl;
-          notifyListeners();
-        }
-      },
-      onError: (err) {
-        _voiceStatusMessage = err;
-        _voicePipelineStage = VoicePipelineStage.idle;
-        notifyListeners();
-      },
-      onDetected: (keyword) {
-        // Coordinated pipeline: Wake Word -> Offline ASR -> Gemini/Action -> Kokoro/Device Voice
-        _voiceStatusMessage = 'Wake word "$keyword" detected — listening...';
-        notifyListeners();
-        unawaited(captureVoiceCommand(requireWakePhrase: false));
-      },
-    );
-
-    if (started) {
-      _voicePipelineStage = VoicePipelineStage.wakeListening;
-      _voiceStatusMessage = wakeWordService.statusLabel;
-    } else {
-      _voicePipelineStage = VoicePipelineStage.idle;
-    }
-    notifyListeners();
-    return started;
-  }
-
-  Future<void> stopWakeWordDetection() async {
-    await wakeWordService.stop();
-    _micActivityLevel = 0.0;
-    if (_voicePipelineStage == VoicePipelineStage.wakeListening) {
-      _voicePipelineStage = VoicePipelineStage.idle;
-    }
-    notifyListeners();
-  }
-
-  /// Captures a spoken command offline using **Sherpa-ONNX Streaming English ASR**
-  /// (zero Google Speech dependency!), providing live partial transcription and
-  /// optional user confirmation/editing before execution.
+  /// Active Push-to-Talk only (zero always-on wake-word mic listening).
+  /// - If Gemini Live BYOK is selected with a valid key: opens an active Gemini
+  ///   Multimodal Live WebSocket turn and falls back automatically on 429/error.
+  /// - Otherwise (Default): uses native OS Push-to-Talk STT (`DeviceBridge.listenOnce`)
+  ///   and Device Voice (`flutter_tts`).
   Future<String?> captureVoiceCommand({bool requireWakePhrase = false}) async {
     if (_isListeningVoice) return null;
     if (!_permissions.microphoneEnabled ||
@@ -1446,131 +1385,89 @@ class AuraProvider extends ChangeNotifier {
       final ok = await requestVoiceAndSpeechPermissions();
       if (!ok) {
         _voiceStatusMessage =
-            'Microphone permission denied. Enable it in Voice Settings to use voice commands.';
+            'Microphone permission denied. Grant access in Settings to use Push-to-Talk.';
         notifyListeners();
         return null;
       }
     }
 
-    // Stop active speech & suppress KWS while capturing the user's command
     await voiceService.stop();
-    final resumeKws = wakeWordService.isActive;
-    if (resumeKws) {
-      await wakeWordService.stop();
-    }
-
     _isListeningVoice = true;
-    _livePartialTranscript = '';
-    _pendingVoiceTranscript = null;
     _voicePipelineStage = VoicePipelineStage.listening;
-    _voiceStatusMessage = 'Listening offline (Sherpa-ONNX)... speak now';
+    _voiceStatusMessage = _voicePrefs.voiceType.isGeminiLive
+        ? 'Gemini Live active session... speak your productivity command'
+        : 'Listening via OS Speech Recognition... speak now';
     notifyListeners();
 
     try {
-      final asrRes = await offlineAsr.listenAndTranscribe(
-        onPartial: (partial) {
-          _livePartialTranscript = partial;
-          _voiceStatusMessage = 'Listening: "$partial"';
-          notifyListeners();
-        },
-        onMicLevel: (lvl) {
-          _micActivityLevel = lvl;
-          notifyListeners();
-        },
-      );
+      if (_voicePrefs.voiceType.isGeminiLive &&
+          _aiSettings.geminiApiKey.trim().isNotEmpty) {
+        final ctx =
+            'Open tasks: ${_todos.where((t) => !t.isCompleted).length}. '
+            'Today events: ${todayEvents.length}. '
+            'Research project: ${_researchMode.currentProject}. '
+            'Detox status: ${_detoxMode.status.label}.';
+        final liveRes = await voiceService.geminiLive.runPushToTalkSession(
+          apiKey: _aiSettings.geminiApiKey.trim(),
+          voiceChoice: _voicePrefs.voiceChoice,
+          workspaceContext: ctx,
+          onMicLevel: (lvl) {
+            _micActivityLevel = lvl;
+            notifyListeners();
+          },
+        );
+        if (liveRes.success) {
+          if (liveRes.transcript.isNotEmpty) {
+            _chatMessages.add(
+              AiChatMessage(
+                id: _uuid.v4(),
+                isUser: false,
+                text: liveRes.transcript,
+                providerLabel: 'Gemini Live (BYOK)',
+                actionBadge: 'Live Voice',
+                createdAt: DateTime.now(),
+              ),
+            );
+          }
+          if (liveRes.audioWavPath != null) {
+            _voicePipelineStage = VoicePipelineStage.speaking;
+            notifyListeners();
+            await DeviceBridge.playWavFile(liveRes.audioWavPath!);
+          }
+          _voiceStatusMessage = 'Gemini Live turn complete.';
+          return liveRes.transcript;
+        }
+        // Graceful fallback notice to native OS Push-to-Talk + Device Voice
+        _voiceStatusMessage = liveRes.error ??
+            'Gemini Live unavailable — falling back to Device Voice.';
+        notifyListeners();
+      }
 
-      if (!asrRes.success || asrRes.text.trim().isEmpty) {
-        _voiceStatusMessage =
-            asrRes.error ?? 'Could not recognize speech. Please try again.';
-        _voicePipelineStage = VoicePipelineStage.idle;
+      final transcript = await DeviceBridge.listenOnce(
+        prompt: 'Speak a Koshira productivity command...',
+      );
+      if (transcript == null || transcript.trim().isEmpty) {
+        _voiceStatusMessage = 'No speech detected. Try Push-to-Talk again.';
         return null;
       }
-
-      final transcript = asrRes.text.trim();
-      _livePartialTranscript = transcript;
-
-      if (_voicePrefs.confirmVoiceTranscript) {
-        // Show recognized text so user can review or fix transcription errors
-        _pendingVoiceTranscript = transcript;
-        _voicePipelineStage = VoicePipelineStage.confirming;
-        _voiceStatusMessage = 'Recognized: "$transcript" — edit or confirm';
-        notifyListeners();
-        return transcript;
-      }
-
-      await _runVoiceTranscriptPipeline(
-        transcript,
-        requireWakePhrase: requireWakePhrase,
-      );
-      return transcript;
+      _voiceStatusMessage = 'Heard: "${transcript.trim()}"';
+      notifyListeners();
+      await sendAssistantMessage(transcript.trim(), speakReply: true);
+      return transcript.trim();
     } finally {
       _isListeningVoice = false;
       _micActivityLevel = 0.0;
-      if (_voicePipelineStage == VoicePipelineStage.listening) {
-        _voicePipelineStage = VoicePipelineStage.idle;
-      }
+      _voicePipelineStage = VoicePipelineStage.idle;
       notifyListeners();
-      if (resumeKws &&
-          _voicePrefs.wakeWordEnabled &&
-          _pendingVoiceTranscript == null) {
-        unawaited(startWakeWordDetection());
-      }
     }
   }
 
   Future<void> stopActiveVoiceCapture() async {
-    await offlineAsr.stopListening();
+    await voiceService.geminiLive.closeSession();
     _isListeningVoice = false;
     _micActivityLevel = 0.0;
-    if (_voicePipelineStage == VoicePipelineStage.listening) {
-      _voicePipelineStage = wakeWordService.isActive
-          ? VoicePipelineStage.wakeListening
-          : VoicePipelineStage.idle;
-    }
+    _voicePipelineStage = VoicePipelineStage.idle;
     notifyListeners();
-  }
-
-  Future<void> confirmPendingVoiceTranscript(String editedText) async {
-    final clean = editedText.trim();
-    _pendingVoiceTranscript = null;
-    if (clean.isEmpty) {
-      _voicePipelineStage = wakeWordService.isActive
-          ? VoicePipelineStage.wakeListening
-          : VoicePipelineStage.idle;
-      notifyListeners();
-      return;
-    }
-    await _runVoiceTranscriptPipeline(clean, requireWakePhrase: false);
-    if (_voicePrefs.wakeWordEnabled && !wakeWordService.isActive) {
-      unawaited(startWakeWordDetection());
-    }
-  }
-
-  void cancelPendingVoiceTranscript() {
-    _pendingVoiceTranscript = null;
-    _livePartialTranscript = '';
-    _voiceStatusMessage = '';
-    _voicePipelineStage = wakeWordService.isActive
-        ? VoicePipelineStage.wakeListening
-        : VoicePipelineStage.idle;
-    notifyListeners();
-    if (_voicePrefs.wakeWordEnabled && !wakeWordService.isActive) {
-      unawaited(startWakeWordDetection());
-    }
-  }
-
-  Future<void> _runVoiceTranscriptPipeline(
-    String transcript, {
-    required bool requireWakePhrase,
-  }) async {
-    _voicePipelineStage = VoicePipelineStage.processing;
-    _voiceStatusMessage = 'Processing "$transcript"...';
-    notifyListeners();
-    await sendAssistantMessage(
-      transcript,
-      requireWakePhrase: requireWakePhrase,
-      speakReply: true,
-    );
   }
 
   void openFullscreenSession({bool? isResearch}) {
@@ -1587,32 +1484,19 @@ class AuraProvider extends ChangeNotifier {
   }
 
   Future<void> startFullscreenFocusSession() async {
-    _isActiveSessionResearch = false;
-    if (!_isFocusRunning) {
-      toggleFocusTimer();
-    }
-    _isFocusSessionFullscreen = true;
-    notifyListeners();
-    final taskName = focusedTask?.title ?? _focusSettings.mode.label;
-    unawaited(
-      announceFocusNotification(
-        'Starting ${_focusSettings.focusMinutes} minute focus session on $taskName.',
-      ),
+    await startResearchFocusSession(
+      minutes: _focusSettings.focusMinutes,
+      openFullscreen: true,
     );
   }
 
-  // --- Research Mode & Detox Mode (Organized in Focus Tab) ---
+  // --- Unified Research Mode & Hardened Detox Mode ---
 
   Future<void> setResearchProject(String projectName) async {
     final clean = projectName.trim().isEmpty ? 'Not set' : projectName.trim();
     _researchMode = _researchMode.copyWith(currentProject: clean);
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
-    unawaited(
-      announceResearchSession(
-        'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
-      ),
-    );
   }
 
   Future<void> setResearchGoal(String goal) async {
@@ -1622,11 +1506,6 @@ class AuraProvider extends ChangeNotifier {
     _researchMode = _researchMode.copyWith(currentGoal: clean);
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
-    unawaited(
-      announceResearchSession(
-        'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
-      ),
-    );
   }
 
   Future<void> addResearchMilestone(String title) async {
@@ -1637,11 +1516,6 @@ class AuraProvider extends ChangeNotifier {
     _researchMode = _researchMode.copyWith(milestones: next);
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
-    unawaited(
-      announceResearchSession(
-        'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
-      ),
-    );
   }
 
   Future<void> toggleResearchMilestone(String id) async {
@@ -1651,11 +1525,6 @@ class AuraProvider extends ChangeNotifier {
     _researchMode = _researchMode.copyWith(milestones: next);
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
-    unawaited(
-      announceResearchSession(
-        'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
-      ),
-    );
   }
 
   Future<void> deleteResearchMilestone(String id) async {
@@ -1663,11 +1532,6 @@ class AuraProvider extends ChangeNotifier {
     _researchMode = _researchMode.copyWith(milestones: next);
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
-    unawaited(
-      announceResearchSession(
-        'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
-      ),
-    );
   }
 
   Future<TodoItem> createResearchTask(
@@ -1757,13 +1621,17 @@ class AuraProvider extends ChangeNotifier {
     await startResearchFocusSession(task: prev);
   }
 
-  Future<void> updateDetoxConfig({
+  Future<bool> updateDetoxConfig({
     List<String>? blockedApps,
     List<String>? blockedWebsites,
     String? focusGoal,
     int? durationMinutes,
     DetoxBlockMode? blockMode,
   }) async {
+    // Scheduled Cold-Turkey Lock: refuse blocklist or mode edits while locked!
+    if (isDetoxColdTurkeyLocked) {
+      return false;
+    }
     final nextMins = durationMinutes ?? _detoxMode.configuredMinutes;
     _detoxMode = _detoxMode.copyWith(
       blockedApps: blockedApps ?? _detoxMode.blockedApps,
@@ -1777,6 +1645,64 @@ class AuraProvider extends ChangeNotifier {
     );
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
+    return true;
+  }
+
+  Future<bool> updateDetoxSchedule({
+    bool? scheduleEnabled,
+    List<int>? scheduleDays,
+    int? startHour,
+    int? startMinute,
+    int? endHour,
+    int? endMinute,
+  }) async {
+    // Cannot disable or alter Cold-Turkey schedule while actively locked!
+    if (isDetoxColdTurkeyLocked) {
+      return false;
+    }
+    _detoxMode = _detoxMode.copyWith(
+      scheduleEnabled: scheduleEnabled ?? _detoxMode.scheduleEnabled,
+      scheduleDays: scheduleDays ?? _detoxMode.scheduleDays,
+      scheduleStartHour: startHour ?? _detoxMode.scheduleStartHour,
+      scheduleStartMinute: startMinute ?? _detoxMode.scheduleStartMinute,
+      scheduleEndHour: endHour ?? _detoxMode.scheduleEndHour,
+      scheduleEndMinute: endMinute ?? _detoxMode.scheduleEndMinute,
+    );
+    notifyListeners();
+    await _storage.saveDetoxMode(_detoxMode.toJson());
+    if (_detoxMode.isColdTurkeyLockedAt(DateTime.now())) {
+      await _activateColdTurkeyWindowSilently();
+    }
+    return true;
+  }
+
+  Future<void> _activateColdTurkeyWindowSilently() async {
+    final remSecs = _detoxMode
+        .remainingLockDuration(DateTime.now())
+        .inSeconds
+        .clamp(60, 86400);
+    _detoxMode = _detoxMode.copyWith(
+      status: DetoxStatus.active,
+      blockMode: DetoxBlockMode.hardBlock,
+      remainingSeconds: remSecs,
+    );
+    notifyListeners();
+    await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
+    _startDetoxTicker();
+  }
+
+  Future<void> _syncNativeDetoxState() async {
+    final tokens = <String>[
+      ..._detoxMode.blockedApps,
+      ..._detoxMode.blockedWebsites,
+    ];
+    await OsOverlayBridge.syncDetoxNativeConfig(
+      active: _detoxMode.status == DetoxStatus.active,
+      blockedTokens: tokens,
+      goal: _detoxMode.currentFocusGoal,
+    );
   }
 
   Future<void> triggerDetoxBlockOverlay(String targetName) async {
@@ -1811,15 +1737,19 @@ class AuraProvider extends ChangeNotifier {
     );
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
     _startDetoxTicker();
   }
 
-  Future<void> pauseDetoxSession() async {
-    if (_detoxMode.status != DetoxStatus.active) return;
+  Future<bool> pauseDetoxSession() async {
+    if (_detoxMode.status != DetoxStatus.active) return false;
+    if (isDetoxColdTurkeyLocked) return false;
     _detoxTimer?.cancel();
     _detoxMode = _detoxMode.copyWith(status: DetoxStatus.paused);
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
+    return true;
   }
 
   Future<void> resumeDetoxSession() async {
@@ -1831,10 +1761,15 @@ class AuraProvider extends ChangeNotifier {
     _detoxMode = _detoxMode.copyWith(status: DetoxStatus.active);
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
     _startDetoxTicker();
   }
 
-  Future<void> stopDetoxSession({bool completed = false}) async {
+  Future<bool> stopDetoxSession({bool completed = false}) async {
+    // Scheduled Cold-Turkey Lock: refuse early cancellation until timeframe expires!
+    if (!completed && isDetoxColdTurkeyLocked) {
+      return false;
+    }
     _detoxTimer?.cancel();
     final elapsedMins = completed
         ? _detoxMode.configuredMinutes
@@ -1874,6 +1809,9 @@ class AuraProvider extends ChangeNotifier {
     );
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
+    await _syncNativeDetoxState();
+    await OsOverlayBridge.hideDetoxOverlay();
+    return true;
   }
 
   void _startDetoxTicker() {
@@ -1892,9 +1830,10 @@ class AuraProvider extends ChangeNotifier {
           remainingSeconds: _detoxMode.remainingSeconds - 1,
         );
         _detoxPollCounter++;
-        if (_detoxPollCounter % 5 == 0 &&
-            _activeDetoxBlockedTarget == null &&
-            _detoxMode.blockedApps.isNotEmpty &&
+        // Poll active foreground window every 2 seconds (works even when Koshira is minimized!)
+        if (_detoxPollCounter % 2 == 0 &&
+            (_detoxMode.blockedApps.isNotEmpty ||
+                _detoxMode.blockedWebsites.isNotEmpty) &&
             (_detoxSoftGraceUntil == null ||
                 DateTime.now().isAfter(_detoxSoftGraceUntil!))) {
           unawaited(_checkBlockedAppsRunning());
@@ -1904,14 +1843,90 @@ class AuraProvider extends ChangeNotifier {
     });
   }
 
+  static String? matchBlockedTarget({
+    required String exeName,
+    required String windowTitle,
+    required List<String> blockedApps,
+    required List<String> blockedWebsites,
+  }) {
+    final exeNorm = exeName
+        .toLowerCase()
+        .replaceAll('.exe', '')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    final titleLower = windowTitle.toLowerCase();
+    for (final app in blockedApps) {
+      final token =
+          app.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '').trim();
+      if (token.length < 3) continue;
+      if (exeNorm.contains(token) || titleLower.contains(app.toLowerCase())) {
+        return app;
+      }
+    }
+    for (final site in blockedWebsites) {
+      final clean = site
+          .toLowerCase()
+          .replaceFirst(RegExp(r'^https?://'), '')
+          .replaceFirst(RegExp(r'^www\.'), '')
+          .split('/')
+          .first
+          .split('.')
+          .first
+          .trim();
+      if (clean.length < 3) continue;
+      if (titleLower.contains(clean)) {
+        return site;
+      }
+    }
+    return null;
+  }
+
   Future<void> _checkBlockedAppsRunning() async {
-    final hit = await DeviceBridge.detectRunningBlockedApp(
-      _detoxMode.blockedApps,
-    );
-    if (hit != null &&
-        _detoxMode.status == DetoxStatus.active &&
-        _activeDetoxBlockedTarget == null) {
-      await triggerDetoxBlockOverlay(hit);
+    if (_detoxMode.status != DetoxStatus.active) return;
+    final now = DateTime.now();
+    if (now.difference(_lastOsDetoxTriggerAt) < const Duration(seconds: 7)) {
+      return;
+    }
+
+    // 1. Native Windows foreground window check (works even when minimized!)
+    final fg = await OsOverlayBridge.getForegroundProcessInfo();
+    if (!fg.isEmpty) {
+      final matched = matchBlockedTarget(
+        exeName: fg.exeName,
+        windowTitle: fg.windowTitle,
+        blockedApps: _detoxMode.blockedApps,
+        blockedWebsites: _detoxMode.blockedWebsites,
+      );
+      if (matched != null) {
+        _lastOsDetoxTriggerAt = now;
+        _detoxMode = _detoxMode.copyWith(
+          blocksTriggeredCount: _detoxMode.blocksTriggeredCount + 1,
+        );
+        notifyListeners();
+        await _storage.saveDetoxMode(_detoxMode.toJson());
+        final msg =
+            'Stay focused on "${_detoxMode.currentFocusGoal}". Closing $matched automatically.';
+        final shownNative = await OsOverlayBridge.showDetoxCountdownAndKill(
+          pid: fg.pid,
+          targetName: matched,
+          message: msg,
+          countdownSeconds: 5,
+        );
+        if (!shownNative && _activeDetoxBlockedTarget == null) {
+          await triggerDetoxBlockOverlay(matched);
+        }
+        return;
+      }
+    }
+
+    // 2. Fallback desktop process scan when foreground hook is unavailable
+    if (_activeDetoxBlockedTarget == null && _detoxMode.blockedApps.isNotEmpty) {
+      final hit = await DeviceBridge.detectRunningBlockedApp(
+        _detoxMode.blockedApps,
+      );
+      if (hit != null && _detoxMode.status == DetoxStatus.active) {
+        _lastOsDetoxTriggerAt = now;
+        await triggerDetoxBlockOverlay(hit);
+      }
     }
   }
 
@@ -1972,44 +1987,7 @@ class AuraProvider extends ChangeNotifier {
     bool requireWakePhrase = false,
     bool speakOutcome = false,
   }) async {
-    String effectiveInput = rawText.trim();
-    if (_voicePrefs.wakeWordEnabled || requireWakePhrase) {
-      final wake = KoshiraVoiceService.detectWakePhrase(rawText, _voicePrefs);
-      if (requireWakePhrase && !wake.matched) {
-        return ProductivityCommandOutcome(
-          command: ParsedProductivityCommand(
-            intent: ProductivityCommandIntent.unknown,
-            rawText: rawText,
-          ),
-          summary:
-              'Wake phrase "${_voicePrefs.wakePhrase}" was not detected. Say "${_voicePrefs.wakePhrase}" before your command.',
-          succeeded: false,
-          actionCategory: 'Wake Word',
-        );
-      }
-      if (wake.matched) {
-        if (wake.commandText.isEmpty) {
-          final greeting =
-              '${_voicePrefs.assistantName} is ready. Try "Review my day", "Plan my week", or "Create a task".';
-          final outcome = ProductivityCommandOutcome(
-            command: ParsedProductivityCommand(
-              intent: ProductivityCommandIntent.unknown,
-              rawText: rawText,
-            ),
-            summary: greeting,
-            succeeded: true,
-            actionCategory: _voicePrefs.assistantName,
-          );
-          _lastAssistantCommandOutcome = outcome;
-          notifyListeners();
-          if (speakOutcome || _voicePrefs.speakAssistantReplies) {
-            unawaited(speakText(greeting));
-          }
-          return outcome;
-        }
-        effectiveInput = wake.commandText;
-      }
-    }
+    final effectiveInput = rawText.trim();
 
     final cmd = ProductivityCommandParser.parse(effectiveInput);
     String summary = '';
@@ -2703,6 +2681,7 @@ class AuraProvider extends ChangeNotifier {
       _focusTimer?.cancel();
       _isFocusRunning = false;
       _releaseSuppressedNotifications();
+      unawaited(OsOverlayBridge.hideFloatingTimer());
       notifyListeners();
       return;
     }
@@ -2714,17 +2693,26 @@ class AuraProvider extends ChangeNotifier {
         unawaited(completeCurrentFocusBlock());
       } else {
         _focusRemainingSeconds--;
+        if (_isAppBackgrounded) {
+          unawaited(
+            OsOverlayBridge.updateFloatingTimer(
+              timeText: _formatTimerMMSS(_focusRemainingSeconds),
+              label: _activeResearchOverlayLabel,
+            ),
+          );
+        }
         notifyListeners();
       }
     });
   }
 
-  /// Completes the active focus/break block, logs session metrics, releases
-  /// suppressed notifications, and triggers a Break Reminder when enabled.
+  /// Completes the active research/focus block, logs session metrics, releases
+  /// suppressed notifications, hides OS floating overlay, and triggers Break Reminder.
   Future<void> completeCurrentFocusBlock() async {
     _focusTimer?.cancel();
     _isFocusRunning = false;
     _focusRemainingSeconds = 0;
+    unawaited(OsOverlayBridge.hideFloatingTimer());
 
     if (_focusPhase == FocusPhase.focus) {
       final completedMins = (_focusDurationSeconds / 60).round().clamp(1, 180);
@@ -2790,8 +2778,8 @@ class AuraProvider extends ChangeNotifier {
       if (_focusSettings.enableBreakReminders) {
         _breakReminderPending = true;
         _breakReminderMessage =
-            'Great $completedMins-minute ${_focusSettings.mode.label}! Take a $breakMins-minute break to stretch and hydrate.';
-        unawaited(announceFocusNotification(_breakReminderMessage));
+            'Great $completedMins-minute Research session! Take a $breakMins-minute break to stretch and hydrate.';
+        unawaited(announceResearchSession(_breakReminderMessage));
         await addCustomReminder(
           title: 'Focus Break Reminder ($breakMins min)',
           body: _breakReminderMessage,
@@ -3289,8 +3277,12 @@ class AuraProvider extends ChangeNotifier {
   // --- Multi-Provider AI Assistant ---
 
   Future<void> updateAiSettings(AiSettings next) async {
+    final prevKey = _aiSettings.geminiApiKey;
     _aiSettings = next;
     notifyListeners();
+    if (prevKey != next.geminiApiKey) {
+      await _secureKeys.writeGeminiApiKey(next.geminiApiKey);
+    }
     await _storage.saveAiSettings(_aiSettings.toJson());
   }
 
@@ -3345,9 +3337,7 @@ class AuraProvider extends ChangeNotifier {
     _isCheckingGeminiModels = true;
     notifyListeners();
     try {
-      final key = _aiSettings.geminiApiKey.trim().isNotEmpty
-          ? _aiSettings.geminiApiKey.trim()
-          : AppConfig.defaultGeminiApiKey;
+      final key = _aiSettings.geminiApiKey.trim();
       final res = await GeminiChatService.checkModelAvailability(key);
       _lastModelCheck = res;
       return res;
@@ -3357,35 +3347,14 @@ class AuraProvider extends ChangeNotifier {
     }
   }
 
-  /// General-purpose Gemini Assistant + Structured Validated Application Actions.
-  /// Answers ANY general question (science, coding, research, exam prep, ideas)
-  /// AND directly executes validated Koshira actions across Tasks, Calendar,
-  /// Reminders, Focus, Research & Detox with destructive-action confirmation.
+  /// Strictly productivity-scoped Gemini Assistant + Structured Validated Actions
+  /// across Tasks, Calendar, Reminders, Research Mode & Detox Mode.
   Future<AiChatMessage> sendAssistantMessage(
     String rawInput, {
     bool requireWakePhrase = false,
     bool speakReply = false,
   }) async {
-    var effective = rawInput.trim();
-    if (_voicePrefs.wakeWordEnabled || requireWakePhrase) {
-      final wake = KoshiraVoiceService.detectWakePhrase(effective, _voicePrefs);
-      if (requireWakePhrase && !wake.matched) {
-        final msg = AiChatMessage(
-          id: _uuid.v4(),
-          isUser: false,
-          text:
-              'Wake phrase "${_voicePrefs.wakePhrase}" was not detected. Say "${_voicePrefs.wakePhrase}" before your command.',
-          providerLabel: 'Wake Word',
-          createdAt: DateTime.now(),
-        );
-        _chatMessages.add(msg);
-        notifyListeners();
-        return msg;
-      }
-      if (wake.matched && wake.commandText.isNotEmpty) {
-        effective = wake.commandText;
-      }
-    }
+    final effective = rawInput.trim();
 
     _chatMessages.add(
       AiChatMessage(
@@ -3548,7 +3517,7 @@ class AuraProvider extends ChangeNotifier {
         isUser: false,
         text: finalText,
         providerLabel: turn.providerUsed,
-        actionBadge: badge ?? (turn.sentLocalContext ? 'Scoped Context' : 'General AI'),
+        actionBadge: badge ?? 'Productivity AI',
         isStreaming: false,
         createdAt: DateTime.now(),
       );
@@ -3586,9 +3555,7 @@ class AuraProvider extends ChangeNotifier {
       _isAiBusy = false;
       if (_voicePipelineStage == VoicePipelineStage.processing ||
           _voicePipelineStage == VoicePipelineStage.executing) {
-        _voicePipelineStage = wakeWordService.isActive
-            ? VoicePipelineStage.wakeListening
-            : VoicePipelineStage.idle;
+        _voicePipelineStage = VoicePipelineStage.idle;
       }
       notifyListeners();
     }
@@ -4167,10 +4134,9 @@ class AuraProvider extends ChangeNotifier {
     _focusTimer?.cancel();
     _detoxTimer?.cancel();
     _cloudSyncDebounce?.cancel();
+    OsOverlayBridge.setOnWindowMinimizedChanged(null);
+    unawaited(OsOverlayBridge.hideFloatingTimer());
     voiceService.onStateChanged = null;
-    voiceService.onPlaybackActiveChanged = null;
-    unawaited(wakeWordService.dispose());
-    unawaited(offlineAsr.dispose());
     unawaited(voiceService.dispose());
     super.dispose();
   }

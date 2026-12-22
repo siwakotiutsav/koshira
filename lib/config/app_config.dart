@@ -12,7 +12,7 @@ class AppConfig {
   static const String appTagline = 'Daily Todo & AI Companion';
   static const String appMotto = 'Plan. Focus. Achieve.';
   static const String appAltTagline = 'Your AI Productivity Companion.';
-  static const String appVersion = '4.1.6';
+  static const String appVersion = '4.5.0';
   static const String githubRepo = 'siwakotiutsav/koshira';
 
   /// Default Desktop (Windows / macOS / Linux) Google OAuth Client ID.
@@ -59,11 +59,6 @@ class AppConfig {
 
   static const String outlookClientId = String.fromEnvironment(
     'OUTLOOK_CLIENT_ID',
-    defaultValue: '',
-  );
-
-  static const String defaultGeminiApiKey = String.fromEnvironment(
-    'GEMINI_API_KEY',
     defaultValue: '',
   );
 

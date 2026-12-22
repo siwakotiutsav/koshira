@@ -51,10 +51,3 @@ app.*.map.json
 android/key.properties
 *.jks
 *.keystore
-
-# Large ONNX models fetched automatically during CI release builds
-assets/kokoro/*.onnx
-assets/kokoro/voices.bin
-assets/kokoro/lexicon-us-en.txt
-assets/sherpa_kws/*.onnx
-assets/sherpa_asr/*.onnx

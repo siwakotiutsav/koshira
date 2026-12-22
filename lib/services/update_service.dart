@@ -175,6 +175,18 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '4.5.0',
+      date: '2026-12-22',
+      highlights: [
+        'Dramatically reduced app size & eliminated startup lag by removing bundled Kokoro ONNX TTS, Sherpa-ONNX Streaming ASR, Sherpa-ONNX Keyword Spotter, and always-on wake-word mic listening.',
+        'Added Gemini Multimodal Live API over WebSockets (push-to-talk / active session only, strictly BYOK stored in flutter_secure_storage) with an in-app Google AI Studio setup card and graceful HTTP 429 / connection fallback to Device Voice (flutter_tts + OS push-to-talk).',
+        'Scoped the AI Assistant strictly to Koshira productivity actions (Tasks, Calendar, Reminders, Research Mode, and Detox Mode), removing general-purpose chat & extra provider clutter while keeping Gemini primary.',
+        'Fixed the startup auto-speaking bug (e.g., speaking "Focus session started" on launch or reload) so TTS is strictly event-driven from fresh user actions only.',
+        'Merged Focus Sessions & Research Mode into one unified Research Mode and built true OS-level always-on-top floating timer overlays (Android Foreground Service + SYSTEM_ALERT_WINDOW bubble; Windows frameless WS_EX_TOPMOST draggable corner timer).',
+        'Hardened Detox Mode for background enforcement with 5-second auto-close (Android AccessibilityService/UsageStatsManager -> GLOBAL_ACTION_HOME; Windows foreground polling -> TerminateProcess) plus Scheduled Cold-Turkey Lock that disables unlock/cancel/blocklist edits until the scheduled timeframe ends.',
+      ],
+    ),
+    ChangelogEntry(
       version: '4.1.6',
       date: '2026-12-18',
       highlights: [

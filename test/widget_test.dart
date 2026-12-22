@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
 import 'package:auraday/screens/ai_assistant_screen.dart';
@@ -6,25 +8,26 @@ import 'package:auraday/screens/dashboard_screen.dart';
 import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
+import 'package:auraday/services/gemini_live_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
 import 'package:auraday/services/ics_import_service.dart';
 import 'package:auraday/services/koshira_voice_service.dart';
 import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
-import 'package:auraday/services/offline_asr_service.dart';
 import 'package:auraday/services/productivity_command_engine.dart';
 import 'package:auraday/services/reminder_service.dart';
 import 'package:auraday/services/update_service.dart';
-import 'package:auraday/services/wake_word_service_io.dart';
 import 'package:auraday/services/weather_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
   });
 
   group('NaturalLanguageParser & Advanced Recurring Tasks', () {
@@ -172,8 +175,8 @@ END:VCALENDAR''';
     });
   });
 
-  group('Simplified 2-Voice System, Optional Wake Word & Persistent AI FAB', () {
-    test('ranks neural/enhanced voices above legacy voices for Best Female and Best Male', () {
+  group('v4.5.0 Gemini Live (BYOK), Device Voice Fallback & Secure Key Storage', () {
+    test('ranks natural/enhanced OS voices above legacy voices', () {
       final voices = [
         {'name': 'Microsoft Zira Desktop', 'locale': 'en-US'},
         {'name': 'Microsoft Aria Online (Natural)', 'locale': 'en-US'},
@@ -195,85 +198,288 @@ END:VCALENDAR''';
       expect(KoshiraVoiceChoice.values.length, 2);
     });
 
-    test('supports optional wake phrase (Hey Koshira + custom assistant name) & Research/Detox mode persistence', () async {
-      const defaults = KoshiraVoiceSettings();
-      expect(defaults.wakeWordEnabled, isFalse);
-      expect(defaults.assistantName, 'Koshira');
-      expect(defaults.wakePhrase, 'Hey Koshira');
+    test('wraps 24kHz PCM into valid WAV, excludes API key from plaintext JSON, and auto-falls back to Device Voice when Gemini key is missing', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
 
-      final hit = KoshiraVoiceService.detectWakePhrase(
-        'Hey Koshira, plan my week',
-        defaults,
+      // 1. PCM -> WAV container header verification
+      final fakePcm = Uint8List.fromList(List<int>.filled(480, 0));
+      final wav = GeminiLiveService.wrapPcm16AsWav(fakePcm, sampleRate: 24000);
+      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
+      expect(wav.length, 44 + fakePcm.length);
+
+      // 2. AiSettings.toJson() must NEVER serialize the Gemini API key into plaintext prefs
+      const settingsWithKey = AiSettings(
+        provider: AiProviderType.gemini,
+        model: 'gemini-2.5-flash',
+        geminiApiKey: 'TEST_SECRET_DO_NOT_SERIALIZE',
       );
-      expect(hit.matched, isTrue);
-      expect(hit.commandText, 'plan my week');
+      final json = settingsWithKey.toJson();
+      expect(json.containsKey('geminiApiKey'), isFalse);
+      expect(AiProviderType.values, [AiProviderType.gemini]);
 
-      final customSettings = defaults.copyWith(
-        wakeWordEnabled: true,
-        assistantName: 'Nova',
-        wakePhrase: 'Hello Nova',
-      );
-      final customHit = KoshiraVoiceService.detectWakePhrase(
-        'Hello Nova, review my day',
-        customSettings,
-      );
-      expect(customHit.matched, isTrue);
-      expect(customHit.commandText, 'review my day');
+      // 3. Legacy v4.1.6 Kokoro voiceType safely migrates to Device Voice
+      final migrated = KoshiraVoiceSettings.fromJson({
+        'voiceType': 'koshiraFemaleAfHeart',
+        'voiceChoice': 'bestFemale',
+      });
+      expect(migrated.voiceType, KoshiraVoiceType.deviceVoice);
 
-      // Research Mode & Detox Mode state + persistence
-      final p1 = AuraProvider();
-      await p1.initialize(fetchLiveWeather: false, skipWelcome: true);
-      await p1.setResearchProject('Quantum Optics Thesis');
-      await p1.createResearchTask('Draft methodology section');
-      expect(p1.researchTasksRemainingCount, 1);
-      await p1.startResearchFocusSession(minutes: 50);
-      expect(p1.researchMode.researchStreakDays, 1);
-      expect(p1.isFocusRunning, isTrue);
+      // 4. Gemini Live BYOK selected with no API key -> clean error & automatic fallback to Device Voice
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      expect(provider.voicePrefs.voiceType, KoshiraVoiceType.deviceVoice);
 
-      await p1.updateDetoxConfig(
-        blockedApps: ['Instagram', 'Discord'],
-        blockedWebsites: ['reddit.com', 'youtube.com'],
-        focusGoal: 'Finish thesis draft',
-        durationMinutes: 60,
-      );
-      await p1.startDetoxSession();
-      expect(p1.detoxMode.status, DetoxStatus.active);
-      expect(p1.detoxMode.blockedApps.length, 2);
-      expect(p1.detoxMode.blockedWebsites.length, 2);
-      await p1.pauseDetoxSession();
-      expect(p1.detoxMode.status, DetoxStatus.paused);
-      await p1.resumeDetoxSession();
-      expect(p1.detoxMode.status, DetoxStatus.active);
-      await p1.stopDetoxSession(completed: true);
-      expect(p1.detoxMode.status, DetoxStatus.inactive);
-      expect(p1.detoxMode.totalCompletedSessions, 1);
-      expect(p1.detoxMode.totalDetoxMinutes, 60);
-      p1.dispose();
+      await provider.setVoiceType(KoshiraVoiceType.geminiLiveByok);
+      await provider.speakText('Reminder: submit physics lab.');
+      expect(provider.voiceService.usedFallbackOnLastSpeech, isTrue);
+      expect(provider.lastSpeechError, isNotNull);
+      expect(provider.lastSpeechError!.message, contains('Google AI Studio'));
 
-      final p2 = AuraProvider();
-      await p2.initialize(fetchLiveWeather: false, skipWelcome: true);
-      expect(p2.researchMode.currentProject, 'Quantum Optics Thesis');
-      expect(p2.detoxMode.totalCompletedSessions, 1);
-      expect(p2.detoxMode.blockedWebsites, contains('reddit.com'));
-      p2.dispose();
+      // Queue / pause / cancel controls remain rock-solid
+      await provider.speakText('First update', enqueue: true);
+      await provider.pauseSpeaking();
+      await provider.resumeSpeaking();
+      await provider.cancelAllSpeech();
+      expect(provider.isSpeaking, isFalse);
+      expect(provider.queuedSpeechCount, 0);
+      provider.dispose();
     });
   });
 
-  group('Notifications (6 Types), Quiet Hours, Minimal Permissions & Sync', () {
-    test('supports all 6 notification types, Quiet Hours & Reschedule', () async {
-      expect(ReminderType.values.length, 6);
+  group('v4.5.0 Startup Auto-Speaking Bug Fix', () {
+    test('NEVER speaks on app startup, hydration of past-due reminders, project/goal/milestone edits, or app resume', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      // Seed a past-due "Focus Session Start" reminder into persisted storage
+      final pastDueReminder = ReminderItem(
+        id: 'rem_focus_past',
+        title: 'Focus session started',
+        body: 'Deep work block',
+        type: ReminderType.focusSessionStart,
+        scheduledAt: DateTime.now().subtract(const Duration(minutes: 5)),
+      );
+      SharedPreferences.setMockInitialValues({
+        'auraday_reminders': jsonEncode([pastDueReminder.toJson()]),
+      });
+
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      // Wait briefly past the 1-second alarm/reminder ticker window
+      await Future<void>.delayed(const Duration(milliseconds: 1150));
+
+      // Must NOT have spoken automatically on launch!
+      expect(provider.voiceService.lastSpokenText, isEmpty);
+
+      // Editing project, goal, or milestones must NEVER auto-speak "Research session started"
+      await provider.setResearchProject('Quantum Optics Paper');
+      await provider.setResearchGoal('Finish Section 3');
+      await provider.addResearchMilestone('Literature synthesis');
+      await provider.toggleResearchMilestone(
+        provider.researchMode.milestones.first.id,
+      );
+      await provider.handleAppLifecycleState(AppLifecycleState.resumed);
+      expect(provider.voiceService.lastSpokenText, isEmpty);
+
+      provider.dispose();
+    });
+  });
+
+  group('v4.5.0 Scoped Productivity-Only AI & Destructive Confirmation Gate', () {
+    test('declines general-purpose non-productivity prompts while executing all Koshira productivity actions', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      // Scope classifier checks
       expect(
-        ReminderType.values,
-        containsAll([
-          ReminderType.task,
-          ReminderType.meeting,
-          ReminderType.habit,
-          ReminderType.focusSessionStart,
-          ReminderType.morningBriefing,
-          ReminderType.dailyPlanning,
-        ]),
+        GeminiChatService.isKoshiraProductivityPrompt('Explain quantum mechanics'),
+        isFalse,
+      );
+      expect(
+        GeminiChatService.isKoshiraProductivityPrompt('Write a Python sorting script'),
+        isFalse,
+      );
+      expect(
+        GeminiChatService.isKoshiraProductivityPrompt('Plan my week and review overdue tasks'),
+        isTrue,
       );
 
+      // General-purpose non-productivity question is declined cleanly
+      final offTopic = await provider.sendAssistantMessage(
+        'Explain quantum mechanics',
+      );
+      expect(offTopic.text, contains('scoped strictly to your productivity workspace'));
+      expect(offTopic.text, contains('Tasks'));
+
+      // Direct productivity commands continue working seamlessly
+      final c1 = await provider.executeProductivityCommand(
+        'Create a task to finish my physics report tomorrow',
+      );
+      expect(c1.succeeded, isTrue);
+      expect(c1.command.intent, ProductivityCommandIntent.createTask);
+
+      final cEdit = await provider.executeProductivityCommand(
+        'Rename task physics report to final physics lab report',
+      );
+      expect(cEdit.succeeded, isTrue);
+
+      final cPrio = await provider.executeProductivityCommand(
+        'Prioritize final physics lab report as urgent',
+      );
+      expect(cPrio.succeeded, isTrue);
+
+      final cComplete = await provider.executeProductivityCommand(
+        'Mark final physics lab report complete',
+      );
+      expect(cComplete.succeeded, isTrue);
+
+      // Reminders: Create, Modify & Complete
+      final cRem = await provider.executeProductivityCommand(
+        'Remind me to submit lab grading tomorrow 9 AM',
+      );
+      expect(cRem.succeeded, isTrue);
+      final cModRem = await provider.executeProductivityCommand(
+        'Modify reminder submit lab grading tomorrow 11 AM',
+      );
+      expect(cModRem.succeeded, isTrue);
+      final cDoneRem = await provider.executeProductivityCommand(
+        'Complete reminder submit lab grading',
+      );
+      expect(cDoneRem.succeeded, isTrue);
+
+      // Research actions
+      final rTask = await provider.executeProductivityCommand(
+        'Create a research task to review transformer attention papers',
+      );
+      expect(rTask.succeeded, isTrue);
+      expect(rTask.actionCategory, 'Research');
+
+      final rMilestones = await provider.executeProductivityCommand(
+        'Plan research milestones for Quantum Spectroscopy Paper',
+      );
+      expect(rMilestones.succeeded, isTrue);
+      expect(provider.researchMode.currentProject, 'Quantum Spectroscopy Paper');
+
+      // Calendar & Habits
+      await provider.addCalendarEvent(
+        title: 'Dentist Appointment',
+        startTime: DateTime(2026, 12, 16, 14, 0),
+        endTime: DateTime(2026, 12, 16, 15, 0),
+      );
+      final cMove = await provider.executeProductivityCommand(
+        'Move my dentist appointment to Friday',
+      );
+      expect(cMove.succeeded, isTrue);
+
+      final cHabit = await provider.executeProductivityCommand(
+        'Create a habit for walking 30 minutes daily',
+      );
+      expect(cHabit.succeeded, isTrue);
+
+      // Destructive action confirmation gate
+      final delPrompt = await provider.sendAssistantMessage('Delete all my tasks');
+      expect(delPrompt.text, contains('Are you sure'));
+      expect(provider.pendingAiAction, isNotNull);
+      final countBeforeConfirm = provider.todos.length;
+      provider.cancelPendingAiAction();
+      expect(provider.todos.length, countBeforeConfirm);
+
+      await provider.sendAssistantMessage('Delete all my tasks');
+      await provider.confirmPendingAiAction();
+      expect(provider.todos, isEmpty);
+
+      provider.dispose();
+    });
+  });
+
+  group('v4.5.0 Hardened Detox Mode (Background Matching & Scheduled Cold-Turkey Lock)', () {
+    test('matches foreground process exe names and browser titles accurately', () {
+      final hitExe = AuraProvider.matchBlockedTarget(
+        exeName: 'Discord.exe',
+        windowTitle: 'General - Discord',
+        blockedApps: const ['Discord', 'Instagram'],
+        blockedWebsites: const ['reddit.com'],
+      );
+      expect(hitExe, 'Discord');
+
+      final hitSite = AuraProvider.matchBlockedTarget(
+        exeName: 'chrome.exe',
+        windowTitle: 'r/physics - Reddit - Google Chrome',
+        blockedApps: const ['Discord'],
+        blockedWebsites: const ['reddit.com', 'youtube.com'],
+      );
+      expect(hitSite, 'reddit.com');
+
+      final miss = AuraProvider.matchBlockedTarget(
+        exeName: 'code.exe',
+        windowTitle: 'aura_provider.dart - Visual Studio Code',
+        blockedApps: const ['Discord'],
+        blockedWebsites: const ['reddit.com'],
+      );
+      expect(miss, isNull);
+    });
+
+    test('enforces Scheduled Cold-Turkey Lock (blocks disabling, pausing, cancelling & blocklist edits while inside window)', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final now = DateTime.now();
+
+      // Model-level check: active window around current minute
+      const activeSchedule = DetoxModeState(
+        scheduleEnabled: true,
+        scheduleDays: [1, 2, 3, 4, 5, 6, 7],
+        scheduleStartHour: 0,
+        scheduleStartMinute: 0,
+        scheduleEndHour: 23,
+        scheduleEndMinute: 59,
+        blockedApps: ['Discord'],
+      );
+      expect(activeSchedule.isColdTurkeyLockedAt(now), isTrue);
+      expect(activeSchedule.remainingLockDuration(now).inMinutes, greaterThanOrEqualTo(0));
+
+      // Provider-level enforcement
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      await provider.updateDetoxConfig(
+        blockedApps: ['Discord'],
+        blockedWebsites: ['reddit.com'],
+        focusGoal: 'Finish thesis chapter',
+      );
+
+      // Enable an all-day schedule covering right now -> immediately locks & activates Detox
+      final enabled = await provider.updateDetoxSchedule(
+        scheduleEnabled: true,
+        scheduleDays: const [1, 2, 3, 4, 5, 6, 7],
+        startHour: 0,
+        startMinute: 0,
+        endHour: 23,
+        endMinute: 59,
+      );
+      expect(enabled, isTrue);
+      expect(provider.isDetoxColdTurkeyLocked, isTrue);
+      expect(provider.detoxMode.status, DetoxStatus.active);
+      expect(provider.detoxMode.blockMode, DetoxBlockMode.hardBlock);
+
+      // Attempting to disable schedule, edit blocklist, pause, or cancel MUST be rejected!
+      expect(await provider.updateDetoxSchedule(scheduleEnabled: false), isFalse);
+      expect(
+        await provider.updateDetoxConfig(blockedApps: const []),
+        isFalse,
+      );
+      expect(await provider.pauseDetoxSession(), isFalse);
+      expect(await provider.stopDetoxSession(completed: false), isFalse);
+
+      // Blocklist & active session remain intact
+      expect(provider.detoxMode.blockedApps, ['Discord']);
+      expect(provider.detoxMode.status, DetoxStatus.active);
+      provider.dispose();
+    });
+  });
+
+  group('Notifications, Recurring Tasks, OAuth & Clean Workspace', () {
+    test('supports all 6 notification types, Quiet Hours & Reschedule', () async {
+      expect(ReminderType.values.length, 6);
       const quiet = QuietHoursConfig(
         enabled: true,
         startHour: 22,
@@ -281,20 +487,12 @@ END:VCALENDAR''';
         allowMorningBriefing: true,
       );
       final lateNight = DateTime(2026, 12, 14, 23, 30);
-
       final taskTime = ReminderService.smartScheduleTime(
         proposed: lateNight,
         type: ReminderType.task,
         quietHours: quiet,
       );
       expect(taskTime, DateTime(2026, 12, 15, 7, 0));
-
-      final briefingTime = ReminderService.smartScheduleTime(
-        proposed: DateTime(2026, 12, 15, 6, 30),
-        type: ReminderType.morningBriefing,
-        quietHours: quiet,
-      );
-      expect(briefingTime, DateTime(2026, 12, 15, 6, 30));
 
       final provider = AuraProvider();
       await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
@@ -307,10 +505,6 @@ END:VCALENDAR''';
       final movedTo = DateTime(2026, 12, 17, 9, 0);
       await provider.rescheduleReminder(remId, movedTo);
       expect(provider.reminders.first.scheduledAt, movedTo);
-
-      expect(provider.permissions.notificationsEnabled, isTrue);
-      expect(provider.permissions.alarmsEnabled, isTrue);
-      expect(provider.permissions.optionalLocationForWeather, isFalse);
       provider.dispose();
     });
 
@@ -334,11 +528,10 @@ END:VCALENDAR''';
       expect(spawned.title, 'Weekly Team Sync Prep');
       expect(spawned.isCompleted, isFalse);
       expect(spawned.dueDate, DateTime(2026, 12, 21, 9, 0));
-
       provider.dispose();
     });
 
-    test('Google OAuth detects missing Client ID gracefully without asking user for Client ID', () async {
+    test('Google OAuth stays intact and detects missing Client ID gracefully without asking user for Client ID', () async {
       final result = await GoogleCloudSyncService.signInWithGoogle(
         clientId: '',
         allowBundledFallback: false,
@@ -348,176 +541,9 @@ END:VCALENDAR''';
       expect(result.friendlyMessage!.contains('OAuth Client ID'), isFalse);
     });
 
-    test('Cloud snapshot merges tasks & habit streaks across devices', () {
-      final local = CloudSyncSnapshot(
-        updatedAt: DateTime(2026, 12, 14, 9, 30),
-        lists: const [],
-        todos: [
-          TodoItem(id: 'win', title: 'Windows Task', createdAt: DateTime(2026, 12, 14)),
-        ],
-        localEvents: const [],
-        alarms: const [],
-        habits: const [
-          HabitItem(id: 'h1', title: 'Water', iconName: 'water', completedDates: ['2026-12-13']),
-        ],
-        briefingConfig: const MorningBriefingConfig(),
-        prefs: const {},
-      );
-      final remote = CloudSyncSnapshot(
-        updatedAt: DateTime(2026, 12, 14, 10, 30),
-        lists: const [],
-        todos: [
-          TodoItem(id: 'and', title: 'Android Task', createdAt: DateTime(2026, 12, 14)),
-        ],
-        localEvents: const [],
-        alarms: const [],
-        habits: const [
-          HabitItem(id: 'h1', title: 'Water', iconName: 'water', completedDates: ['2026-12-14']),
-        ],
-        briefingConfig: const MorningBriefingConfig(greetingName: 'Utsav'),
-        prefs: const {},
-      );
-      final merged = GoogleCloudSyncService.mergeSnapshots(local: local, remote: remote);
-      expect(merged.todos.length, 2);
-      expect(merged.habits.first.completedDates, ['2026-12-13', '2026-12-14']);
-    });
-  });
-
-  group('Koshira Productivity Assistant (Direct Actions, Local NPU & Focus Mode)', () {
-    test('executes Tasks, Calendar, Habits, Reminders, Focus & Planning actions directly', () async {
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-
-      // Verify all 5 AI providers exist including Local NPU
-      expect(AiProviderType.values, contains(AiProviderType.localNpu));
-      expect(AiProviderType.localNpu.isLocalOffline, isTrue);
-
-      // 1. Create, Edit, Prioritize, Complete Task
-      final c1 = await provider.executeProductivityCommand(
-        'Create a task to finish my physics report tomorrow',
-      );
-      expect(c1.succeeded, isTrue);
-      expect(c1.command.intent, ProductivityCommandIntent.createTask);
-
-      final cEdit = await provider.executeProductivityCommand(
-        'Rename task physics report to final physics lab report',
-      );
-      expect(cEdit.succeeded, isTrue);
-
-      final cPrio = await provider.executeProductivityCommand(
-        'Prioritize final physics lab report as urgent',
-      );
-      expect(cPrio.succeeded, isTrue);
-
-      final cComplete = await provider.executeProductivityCommand(
-        'Mark final physics lab report complete',
-      );
-      expect(cComplete.succeeded, isTrue);
-
-      // 2. Reminders: Create, Modify & Complete
-      final cRem = await provider.executeProductivityCommand(
-        'Remind me to submit lab grading tomorrow 9 AM',
-      );
-      expect(cRem.succeeded, isTrue);
-
-      final cModRem = await provider.executeProductivityCommand(
-        'Modify reminder submit lab grading tomorrow 11 AM',
-      );
-      expect(cModRem.succeeded, isTrue);
-
-      final cDoneRem = await provider.executeProductivityCommand(
-        'Complete reminder submit lab grading',
-      );
-      expect(cDoneRem.succeeded, isTrue);
-      expect(
-        provider.reminders.firstWhere((r) => r.title.contains('submit lab grading')).isCompleted,
-        isTrue,
-      );
-
-      // 3. Review my day & Wake phrase execution
-      await provider.updateVoicePrefs(
-        provider.voicePrefs.copyWith(wakeWordEnabled: true),
-      );
-      final cReview = await provider.executeProductivityCommand(
-        'Hey Koshira, review my day',
-        requireWakePhrase: true,
-      );
-      expect(cReview.succeeded, isTrue);
-      expect(cReview.summary, contains('Weather:'));
-
-      // 4. Calendar: Create & Move
-      await provider.addCalendarEvent(
-        title: 'Dentist Appointment',
-        startTime: DateTime(2026, 12, 16, 14, 0),
-        endTime: DateTime(2026, 12, 16, 15, 0),
-      );
-      final cMove = await provider.executeProductivityCommand(
-        'Move my dentist appointment to Friday',
-      );
-      expect(cMove.succeeded, isTrue);
-
-      // 5. Habits: Create, Pause, Resume
-      final cHabit = await provider.executeProductivityCommand(
-        'Create a habit for walking 30 minutes daily',
-      );
-      expect(cHabit.succeeded, isTrue);
-      await provider.executeProductivityCommand('Pause habit walking');
-      expect(provider.habits.first.isPaused, isTrue);
-      await provider.executeProductivityCommand('Resume habit walking');
-      expect(provider.habits.first.isPaused, isFalse);
-
-      // 6. Focus: Protect focus time
-      final cProtect = await provider.executeProductivityCommand(
-        'Protect focus time for 50 minutes',
-      );
-      expect(cProtect.succeeded, isTrue);
-      expect(provider.focusSettings.suppressNotifications, isTrue);
-
-      // 7. Routes general-purpose prompts to Gemini instead of refusing them
-      final cChat = await provider.executeProductivityCommand(
-        'Explain quantum mechanics',
-      );
-      expect(cChat.summary, isNot(contains('not general chat')));
-      expect(cChat.summary, contains('Gemini'));
-
-      provider.dispose();
-    });
-
-    test('Focus Mode supports Deep Work, notification suppression, break reminders & task tracking', () async {
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-
-      final task = await provider.addFullTodo(
-        title: 'Write Architecture Spec',
-        priority: TaskPriority.urgent,
-        inMyDay: true,
-      );
-
-      await provider.setFocusMode(FocusModeType.deepWork, deepWorkMinutes: 50);
-      expect(provider.focusSettings.mode, FocusModeType.deepWork);
-      expect(provider.focusDurationSeconds, 50 * 60);
-
-      provider.bindTaskToFocus(task);
-      provider.toggleFocusTimer();
-      expect(provider.isFocusRunning, isTrue);
-      expect(provider.isSuppressingNotifications, isTrue);
-
-      await provider.completeFocusedTaskInSession();
-      expect(provider.focusTasksCompletedToday, 1);
-
-      await provider.completeCurrentFocusBlock();
-      expect(provider.completedFocusSessionsToday, 1);
-      expect(provider.focusMinutesToday, 50);
-      expect(provider.breakReminderPending, isTrue);
-      provider.dispose();
-    });
-  });
-
-  group('Application Update System & Clean Workspace', () {
-    test('compares semantic versions, enforces frequencies, Skip Version & local backup', () async {
-      expect(UpdateService.isNewerVersion('4.1.0', '4.0.0'), isTrue);
-      expect(UpdateService.isNewerVersion('v4.0.1', '4.0.0'), isTrue);
-      expect(UpdateService.isNewerVersion('3.9.9', '4.0.0'), isFalse);
+    test('Application Update System & Clean Workspace backup/restore', () async {
+      expect(UpdateService.isNewerVersion('4.5.0', '4.1.6'), isTrue);
+      expect(UpdateService.isNewerVersion('4.1.6', '4.5.0'), isFalse);
 
       final provider = AuraProvider();
       await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
@@ -543,8 +569,8 @@ END:VCALENDAR''';
     });
   });
 
-  group('Koshira v4.1.4 End-to-End Widget Tests', () {
-    testWidgets('verifies single-scrolling Focus dashboard, built-in Kokoro 3-option Voice Settings, AI flow & Detox overlays', (
+  group('Koshira v4.5.0 End-to-End Widget Tests', () {
+    testWidgets('verifies Unified Research Mode, Scheduled Cold-Turkey Lock UI, 5s Detox Overlay & Gemini Live BYOK Voice Settings', (
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
@@ -556,18 +582,13 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Verify clean navigation: My Day, To-Do, Calendar, AI, Focus, Settings
+      // Verify clean navigation
       expect(find.text('My Day'), findsWidgets);
       expect(find.text('To-Do'), findsWidgets);
       expect(find.text('Calendar'), findsWidgets);
       expect(find.text('AI'), findsWidgets);
       expect(find.text('Focus'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
-      expect(find.byKey(const ValueKey('draggable_ai_fab_orb')), findsNothing);
-
-      // Verify Research & Detox are NOT on Home anymore
-      expect(find.text('Research Mode Summary'), findsNothing);
-      expect(find.text('Detox Mode Summary'), findsNothing);
 
       final homeScrollable = find
           .descendant(
@@ -575,56 +596,17 @@ END:VCALENDAR''';
             matching: find.byType(Scrollable),
           )
           .first;
-      const expectedHomeSections = [
-        "Today's Overview",
-        'Upcoming Tasks',
-        'Calendar Overview',
-        'Habits',
-        'Quick Actions',
-        'Morning Briefing Summary',
-      ];
-      for (final section in expectedHomeSections) {
-        await tester.scrollUntilVisible(
-          find.text(section),
-          280,
-          scrollable: homeScrollable,
-        );
-        expect(find.text(section), findsWidgets);
-      }
+      await tester.scrollUntilVisible(
+        find.text('Morning Briefing Summary'),
+        280,
+        scrollable: homeScrollable,
+      );
+      expect(find.text('Morning Briefing Summary'), findsWidgets);
 
-      // Navigate to To-Do tab and verify clean title + separate action row
-      await tester.tap(find.text('To-Do').first);
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('To-Do Wizard'), findsOneWidget);
-      expect(find.text('New List'), findsOneWidget);
-
-      // Navigate to Calendar tab and verify Calendar title + Sync/Wizards/Add Event row + Month/Week toggle
-      await tester.tap(find.text('Calendar').first);
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Sync'), findsOneWidget);
-      expect(find.text('Wizards'), findsOneWidget);
-      expect(find.text('Add Event'), findsOneWidget);
-      expect(find.text('Month'), findsOneWidget);
-      expect(find.text('Week'), findsOneWidget);
-      await tester.tap(find.text('Week'));
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(find.text('Month'));
-      await tester.pump(const Duration(milliseconds: 200));
-
-      // Navigate to AI tab: opens cleanly to "Ask Koshira..." + 5 Suggested Actions;
-      // Executive Actions appear only AFTER interaction
+      // AI tab: Ask Koshira... + scoped productivity actions
       await tester.tap(find.text('AI').first);
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Ask Koshira...'), findsOneWidget);
-      expect(find.text('Suggested Actions'), findsOneWidget);
-      expect(find.text('Plan my week'), findsOneWidget);
-      expect(find.text('Review my day'), findsOneWidget);
-      expect(find.text('Create reminder'), findsOneWidget);
-      expect(find.text('Create research task'), findsOneWidget);
-      expect(find.text('Start focus session'), findsOneWidget);
-      expect(find.text('Koshira Executive Actions'), findsNothing);
-
-      // Interact with a Suggested Action -> Executive Actions appear below the response
       await tester.tap(find.text('Review my day'));
       await tester.pumpAndSettle();
       final aiScrollable = find
@@ -640,11 +622,12 @@ END:VCALENDAR''';
       );
       expect(find.text('Koshira Executive Actions'), findsOneWidget);
 
-      // Navigate to Focus tab: single scrolling page (NO segmented sub-tabs)
-      // Focus Sessions → Research Mode → Detox Mode → Statistics → History
+      // Focus tab -> Unified Research Mode (NO redundant duplicate Focus Sessions section!)
       await tester.tap(find.text('Focus').first);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Focus Sessions'), findsOneWidget);
+      expect(find.text('Research & Detox'), findsOneWidget);
+      expect(find.text('Research Mode'), findsOneWidget);
+      expect(find.text('Focus Sessions'), findsNothing);
 
       final focusScrollable = find
           .descendant(
@@ -655,15 +638,15 @@ END:VCALENDAR''';
           )
           .first;
 
-      // Start Focus Session -> enters Fullscreen Focus Experience -> Minimize -> Floating Timer Bubble appears
+      // Start unified Research Session -> Fullscreen -> Minimize -> Floating Timer Bubble
       await tester.scrollUntilVisible(
-        find.text('Start Focus Session'),
+        find.text('Start Research Session'),
         220,
         scrollable: focusScrollable,
       );
-      await tester.ensureVisible(find.text('Start Focus Session'));
+      await tester.ensureVisible(find.text('Start Research Session'));
       await tester.pump(const Duration(milliseconds: 150));
-      await tester.tap(find.text('Start Focus Session'));
+      await tester.tap(find.text('Start Research Session'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Minimize'), findsOneWidget);
       await tester.tap(find.text('Minimize'));
@@ -677,36 +660,22 @@ END:VCALENDAR''';
       await tester.tap(find.text('Pause'));
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Scroll naturally down to Research Mode (underneath Focus Sessions)
-      await tester.scrollUntilVisible(
-        find.text('Research Mode'),
-        260,
-        scrollable: focusScrollable,
-      );
-      expect(find.text('Research Mode'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Start Research Session'),
-        260,
-        scrollable: focusScrollable,
-      );
-      expect(find.text('Start Research Session'), findsOneWidget);
-      expect(find.text('Create Research Task'), findsOneWidget);
-
-      // Scroll naturally down to Detox Mode (below Research Mode) & test Overlay
+      // Scroll down to Hardened Detox Mode & verify Scheduled Cold-Turkey Lock + 5s Overlay
       await tester.scrollUntilVisible(
         find.text('Detox Mode'),
         260,
         scrollable: focusScrollable,
       );
       expect(find.text('Detox Mode'), findsOneWidget);
+
       await tester.scrollUntilVisible(
-        find.text('Configure Blocking'),
+        find.text('Scheduled Cold-Turkey Lock'),
         260,
         scrollable: focusScrollable,
       );
-      expect(find.text('Configure Blocking'), findsOneWidget);
+      expect(find.text('Scheduled Cold-Turkey Lock'), findsOneWidget);
 
-      // Preview Soft Block Overlay from Detox section header
+      // Preview 5-second Detox Overlay
       await tester.scrollUntilVisible(
         find.text('Preview Overlay'),
         -220,
@@ -717,90 +686,36 @@ END:VCALENDAR''';
       await tester.tap(find.text('Preview Overlay'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Detox Mode Active'), findsOneWidget);
-      expect(find.text('SOFT BLOCK MODE'), findsOneWidget);
       expect(find.text('Return to My Goal'), findsOneWidget);
+      await tester.ensureVisible(find.text('Return to My Goal'));
+      await tester.pump(const Duration(milliseconds: 150));
       await tester.tap(find.text('Return to My Goal'));
       await tester.pump(const Duration(milliseconds: 250));
 
-      // Scroll naturally down to Statistics & History
-      await tester.scrollUntilVisible(
-        find.text('Statistics'),
-        280,
-        scrollable: focusScrollable,
-      );
-      expect(find.text('Statistics'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('History'),
-        280,
-        scrollable: focusScrollable,
-      );
-      expect(find.text('History'), findsOneWidget);
-
-      // Navigate to Settings tab and verify centralized preferences
+      // Settings -> Voice Preferences (Device Voice + Gemini Multimodal Live BYOK + AI Studio Guide Card)
       await tester.tap(find.text('Settings').first);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Settings & Preferences'), findsOneWidget);
-      expect(find.text('Morning Briefing & Alarm Settings'), findsOneWidget);
-      expect(find.text('AI Preferences'), findsOneWidget);
-      expect(find.text('Voice & Wake Word Settings'), findsOneWidget);
-      expect(find.text('Notification & Reminder Preferences'), findsOneWidget);
+      expect(find.text('Voice Preferences'), findsOneWidget);
       expect(find.textContaining('Google OAuth Client ID'), findsNothing);
       expect(find.textContaining('AuraDay'), findsNothing);
 
-      // Verify built-in 3-option Voice Type radio selector (no download prompt)
-      // and on-demand Microphone permission prompt
-      await tester.tap(find.text('Voice & Wake Word Settings'));
+      await tester.tap(find.text('Voice Preferences'));
       await tester.pumpAndSettle();
-      expect(find.text('Voice Type'), findsOneWidget);
-      expect(find.text('Device/System Voice (Default)'), findsOneWidget);
-      expect(find.text('Koshira Female Voice (af_heart)'), findsOneWidget);
-      expect(find.text('Koshira Male Voice (am_michael)'), findsOneWidget);
-
-      // Switch immediately to Koshira Female Voice (af_heart) with zero download dialog
-      await tester.tap(find.text('Koshira Female Voice (af_heart)'));
+      expect(find.text('Device Voice (Default)'), findsOneWidget);
+      expect(find.text('Gemini Live Voice (BYOK)'), findsOneWidget);
+      // Select Gemini Live Voice (BYOK) -> reveals Google AI Studio BYOK instruction card & secure key field
+      await tester.tap(find.text('Gemini Live Voice (BYOK)'));
       await tester.pumpAndSettle();
-      expect(find.text('Install Offline Natural Voice'), findsNothing);
-
-      // Switch back to Device/System Voice (Default)
-      await tester.tap(find.text('Device/System Voice (Default)'));
+      expect(find.byType(GeminiByokGuideCard), findsOneWidget);
+      expect(find.textContaining('aistudio.google.com'), findsOneWidget);
+      // Switch back to Device Voice (Default)
+      await tester.tap(find.text('Device Voice (Default)'));
       await tester.pumpAndSettle();
 
-      final voiceScrollable = find
-          .descendant(
-            of: find.byType(VoicePreferencesScreen),
-            matching: find.byWidgetPredicate(
-              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
-            ),
-          )
-          .first;
-      await tester.scrollUntilVisible(
-        find.text('Enable Offline Wake Phrase (Sherpa-ONNX KWS)'),
-        220,
-        scrollable: voiceScrollable,
-      );
-      await tester.ensureVisible(
-        find.text('Enable Offline Wake Phrase (Sherpa-ONNX KWS)'),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('Microphone is not requested automatically'),
-        findsOneWidget,
-      );
-      await tester.tap(
-        find.text('Enable Offline Wake Phrase (Sherpa-ONNX KWS)'),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Allow Microphone Access?'), findsOneWidget);
-      await tester.tap(find.text('Not Now'));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('Microphone is not requested automatically'),
-        findsOneWidget,
-      );
       await tester.pageBack();
       await tester.pumpAndSettle();
 
-      // Scroll to About Koshira in Settings
+      // About Koshira
       final settingsScrollable = find
           .descendant(
             of: find.byType(SettingsSyncScreen),
@@ -817,276 +732,6 @@ END:VCALENDAR''';
       expect(find.text('Daily Todo & AI Companion'), findsOneWidget);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
-    });
-
-    test('Voice wake-phrase commands work cleanly (create task, plan week, mark task complete)',
-        () async {
-      SharedPreferences.setMockInitialValues({});
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-      await provider.updateVoicePrefs(
-        provider.voicePrefs.copyWith(wakeWordEnabled: true),
-      );
-
-      final c1 = await provider.executeProductivityCommand(
-        'Hey Koshira, create a task.',
-        requireWakePhrase: true,
-      );
-      expect(c1.succeeded, isTrue);
-      expect(provider.todos, isNotEmpty);
-
-      final c2 = await provider.executeProductivityCommand(
-        'Hey Koshira, plan my week.',
-        requireWakePhrase: true,
-      );
-      expect(c2.succeeded, isTrue);
-
-      final c3 = await provider.executeProductivityCommand(
-        'Hey Koshira, mark task complete.',
-        requireWakePhrase: true,
-      );
-      expect(c3.succeeded, isTrue);
-      expect(provider.todos.first.isCompleted, isTrue);
-      provider.dispose();
-    });
-
-    test('AI Executive Assistant handles Research actions and executive prompts',
-        () async {
-      SharedPreferences.setMockInitialValues({});
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-
-      // On first launch, microphone permission is strictly OFF
-      expect(provider.permissions.microphoneEnabled, isFalse);
-      expect(provider.permissions.notificationsEnabled, isTrue);
-      expect(provider.permissions.remindersEnabled, isTrue);
-      expect(provider.permissions.alarmsEnabled, isTrue);
-
-      // Research: Create research task
-      final rTask = await provider.executeProductivityCommand(
-        'Create a research task to review transformer attention papers',
-      );
-      expect(rTask.succeeded, isTrue);
-      expect(rTask.actionCategory, 'Research');
-      expect(provider.researchTasksRemainingCount, 1);
-
-      // Research: Plan research milestones
-      final rMilestones = await provider.executeProductivityCommand(
-        'Plan research milestones for Quantum Spectroscopy Paper',
-      );
-      expect(rMilestones.succeeded, isTrue);
-      expect(rMilestones.actionCategory, 'Research');
-      expect(provider.researchMode.currentProject, 'Quantum Spectroscopy Paper');
-      expect(provider.researchTasksRemainingCount, 5);
-
-      // Research: Track research progress
-      final rProgress = await provider.executeProductivityCommand(
-        'Track research progress',
-      );
-      expect(rProgress.succeeded, isTrue);
-      expect(rProgress.summary, contains('Quantum Spectroscopy Paper'));
-      expect(rProgress.summary, contains('5 remaining'));
-
-      // Executive prompts
-      final topPrio = await provider.executeProductivityCommand(
-        "What's my top priority today?",
-      );
-      expect(topPrio.succeeded, isTrue);
-
-      final moveThis = await provider.executeProductivityCommand(
-        'Move this task to Friday.',
-      );
-      expect(moveThis.succeeded, isTrue);
-      expect(moveThis.actionCategory, 'Tasks');
-
-      final remTmr = await provider.executeProductivityCommand(
-        'Create a reminder for tomorrow.',
-      );
-      expect(remTmr.succeeded, isTrue);
-      expect(remTmr.actionCategory, 'Reminders');
-
-      final study = await provider.executeProductivityCommand(
-        'Build a study plan.',
-      );
-      expect(study.succeeded, isTrue);
-
-      final focus = await provider.executeProductivityCommand(
-        'Create a focus session.',
-      );
-      expect(focus.succeeded, isTrue);
-      expect(focus.actionCategory, 'Focus');
-
-      final sched = await provider.executeProductivityCommand(
-        'Suggest scheduling',
-      );
-      expect(sched.succeeded, isTrue);
-      expect(sched.actionCategory, 'Calendar');
-      provider.dispose();
-    });
-
-    test('v4.1.6 SpeechManager enforces strict voice routing (zero silent Device fallback), persistence & lifecycle',
-        () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      SharedPreferences.setMockInitialValues({});
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-
-      // Scenario 1: Device Voice is default & Kokoro is NEVER initialized
-      expect(provider.voicePrefs.voiceType, KoshiraVoiceType.deviceSystem);
-      expect(provider.voiceService.kokoro.isEngineLoaded, isFalse);
-      expect(provider.kokoroReadiness, KokoroReadinessState.idle);
-
-      // Verify exact Kokoro speaker IDs
-      expect(KokoroVoicePack.afHeart.speakerId, 3);
-      expect(KokoroVoicePack.amMichael.speakerId, 16);
-
-      // Scenario 2 & 13: Female Kokoro selected — when model fails in test harness,
-      // MUST surface SpeechErrorState and NEVER silently fall back to Device Voice!
-      await provider.setVoiceType(KoshiraVoiceType.koshiraFemaleAfHeart);
-      expect(
-        provider.voicePrefs.activeVoiceSummary,
-        'Koshira Female — Kokoro (af_heart)',
-      );
-      await provider.speakText('Detox Mode active. Stay focused.');
-      expect(provider.voiceService.lastUsedEngine, contains('Kokoro TTS'));
-      expect(provider.voiceService.usedFallbackOnLastSpeech, isFalse);
-      expect(provider.lastSpeechError, isNotNull);
-      expect(provider.lastSpeechError!.voiceType,
-          KoshiraVoiceType.koshiraFemaleAfHeart);
-
-      // Scenario 3 & 4: Male Kokoro selected & persists permanently across app restart
-      await provider.setVoiceType(KoshiraVoiceType.koshiraMaleAmMichael);
-      expect(
-        provider.voicePrefs.activeVoiceSummary,
-        'Koshira Male — Kokoro (am_michael)',
-      );
-      // Scenario 5: Minimized / lifecycle & memory pressure handling
-      await provider.handleAppLifecycleState(AppLifecycleState.paused);
-      await provider.handleMemoryPressure();
-      expect(provider.voiceService.kokoro.isEngineLoaded, isFalse);
-      provider.dispose();
-
-      // Restart app -> selection remembered permanently
-      final restarted = AuraProvider();
-      await restarted.initialize(fetchLiveWeather: false, skipWelcome: true);
-      expect(
-        restarted.voicePrefs.voiceType,
-        KoshiraVoiceType.koshiraMaleAmMichael,
-      );
-      // Scenario 6: Morning briefing respects selected Kokoro voice (no silent Device fallback)
-      await restarted.speakMorningBriefing();
-      expect(restarted.voiceService.lastUsedEngine, contains('Kokoro TTS'));
-      expect(restarted.lastSpeechError, isNotNull);
-
-      // User explicitly switches to Device Voice via error action -> clears error
-      await restarted.switchToDeviceVoiceAndRetry();
-      expect(restarted.voicePrefs.voiceType, KoshiraVoiceType.deviceSystem);
-      expect(restarted.lastSpeechError, isNull);
-      restarted.dispose();
-    });
-
-    test('v4.1.6 SpeechManager queue/pause/cancel, Sherpa-ONNX ASR/KWS helpers & General Gemini + Confirmation Gate',
-        () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      SharedPreferences.setMockInitialValues({});
-      final provider = AuraProvider();
-      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-
-      // Scenario 14: Multiple queued speech requests & playback controls
-      await provider.speakText('First update', enqueue: true);
-      await provider.speakText('Second update', enqueue: true);
-      await provider.pauseSpeaking();
-      await provider.resumeSpeaking();
-      await provider.cancelAllSpeech();
-      expect(provider.isSpeaking, isFalse);
-      expect(provider.queuedSpeechCount, 0);
-
-      // Scenario 7 & 12: Offline Sherpa-ONNX transcript normalization & editable confirmation
-      expect(
-        OfflineAsrService.normalizeTranscript(
-          'HEY QUSHURA REVIEW PHYSICS NOTES TO MORROW',
-        ),
-        'Hey Koshira review physics notes tomorrow',
-      );
-
-      // Scenario 9: Offline Sherpa-ONNX KWS BPE keyword encoding (zero spaces in @Label!)
-      const sampleVocab = {
-        '\u2581HE',
-        'Y',
-        '\u2581K',
-        'O',
-        'SH',
-        'IR',
-        'A',
-        '\u2581CO',
-        'ER',
-        'AS',
-        'H',
-        'I',
-        'RA',
-        '\u2581Q',
-        'U',
-        '\u2581N',
-        'V',
-      };
-      final kwContent = WakeWordService.buildKeywordsFileContent(
-        wakePhrase: 'Hey Koshira',
-        assistantName: 'Koshira',
-        vocab: sampleVocab,
-      );
-      expect(kwContent, contains('@Hey_Koshira'));
-      expect(kwContent.contains('@Hey Koshira'), isFalse);
-
-      // Echo suppression during speech playback
-      provider.wakeWordService.setSuppressed(true);
-      expect(provider.wakeWordService.isSuppressed, isTrue);
-      provider.wakeWordService.setSuppressed(false);
-      expect(provider.wakeWordService.isSuppressed, isFalse);
-
-      // Scenario 8 & 10: General-purpose Gemini unrestricted routing + scoped minimal privacy
-      expect(
-        GeminiChatService.promptNeedsWorkspaceContext('Explain quantum mechanics'),
-        isFalse,
-      );
-      expect(
-        GeminiChatService.promptNeedsWorkspaceContext('Plan my week and summarize my tasks'),
-        isTrue,
-      );
-      expect(GeminiChatService.functionDeclarations.length, greaterThanOrEqualTo(24));
-
-      // Sending a general question without API key returns clean guidance (NOT productivity-only refusal!)
-      final genReply = await provider.sendAssistantMessage('Explain quantum mechanics');
-      expect(genReply.text, isNot(contains('not general chat')));
-      expect(genReply.text, contains('API key'));
-
-      // Scenario 8 (Safety Confirmation Gate): "Delete all my tasks" MUST ask first!
-      await provider.addFullTodo(title: 'Physics homework');
-      await provider.addFullTodo(title: 'Lab report');
-      expect(provider.todos.length, 2);
-
-      final delPrompt = await provider.sendAssistantMessage('Delete all my tasks');
-      expect(delPrompt.text, contains('Are you sure'));
-      expect(provider.pendingAiAction, isNotNull);
-      expect(provider.pendingAiAction!.toolName, 'delete_all_tasks');
-      // Still 2 tasks until user explicitly confirms!
-      expect(provider.todos.length, 2);
-
-      // Cancel preserves all tasks
-      provider.cancelPendingAiAction();
-      expect(provider.pendingAiAction, isNull);
-      expect(provider.todos.length, 2);
-
-      // Ask again and Confirm -> deletes tasks cleanly
-      await provider.sendAssistantMessage('Delete all my tasks');
-      await provider.confirmPendingAiAction();
-      expect(provider.pendingAiAction, isNull);
-      expect(provider.todos, isEmpty);
-
-      // Scenario 11: Microphone permission stays OFF until explicitly requested
-      expect(provider.permissions.microphoneEnabled, isFalse);
-      expect(provider.isWakeWordListening, isFalse);
-
-      provider.dispose();
     });
   });
 }

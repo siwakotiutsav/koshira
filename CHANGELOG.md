@@ -2,6 +2,22 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [4.5.0] - 2026-12-22
+### Lean Architecture, Gemini Multimodal Live (BYOK), Unified Research Mode, OS-Level Floating Timer & Hardened Detox
+- **Removed Local ONNX Bloat & Always-On Wake Word:** Removed `sherpa_onnx`, bundled Kokoro TTS (`af_heart`, `am_michael`), Sherpa-ONNX Streaming ASR, the 5.2 MB Sherpa-ONNX Keyword Spotter (`"Hey Koshira"`), Android `KoshiraWakeWordService`, and all warm-up/LRU cache logic — cutting installer/APK bloat dramatically and eliminating startup/voice lag.
+- **Gemini Multimodal Live API (BYOK) + Natural Device Voice Fallback:**
+  - **Option 1 (Gemini Live — BYOK):** Streams push-to-talk audio over WebSockets (`BidiGenerateContent`) using the user's own free-tier Google AI Studio API key stored securely via `flutter_secure_storage` (zero hardcoded keys). Includes a concise in-app Google AI Studio setup & Free Tier privacy/HTTP 429 guide card with automatic fallback to Device Voice on quota or network errors.
+  - **Option 2 (Default / Fallback):** Highest-quality natural OS voice (`flutter_tts` on Android & Windows SAPI) + native OS push-to-talk speech-to-text.
+- **Scoped Productivity-Only AI Assistant:** Stripped general-purpose trivia/coding/exam chat and extra provider clutter (OpenAI/OpenRouter/Ollama/Local NPU). Koshira AI focuses strictly on Tasks, Calendar, Reminders, Research Mode, and Detox Mode using Google Gemini (BYOK) + built-in offline productivity actions.
+- **Fixed Startup Auto-Speaking Bug:** Guarded provider hydration, pre-seeded already-past-due persisted reminders before starting the alarm ticker, and removed erroneous announcements on project/goal/milestone edits or app resume — TTS now speaks strictly on fresh user actions.
+- **Unified Research Mode + True OS-Level Floating Timer Overlay:** Merged duplicate Focus Sessions and Research Mode into one unified **Research Mode** (timer, project/goal, task binding, optional checkable milestones). When Koshira is minimized/backgrounded during an active session:
+  - **Android:** Foreground service (`KoshiraOverlayService`) + draggable `SYSTEM_ALERT_WINDOW` live countdown bubble over other apps; tap to restore Koshira.
+  - **Windows:** Frameless, draggable, always-on-top Win32 (`WS_EX_TOPMOST`) corner timer window triggered automatically on `WM_SIZE (SIZE_MINIMIZED)`; click to restore.
+- **Hardened Detox Mode (Background 5s Auto-Close + Scheduled Cold-Turkey Lock):**
+  - **Android:** `KoshiraDetoxAccessibilityService` (`TYPE_WINDOW_STATE_CHANGED`) + `UsageStatsManager` fallback detect blocked apps in the background, show a fullscreen system overlay with motivational coaching & **5-second countdown**, and return the user to Home (`GLOBAL_ACTION_HOME`).
+  - **Windows:** Background `GetForegroundWindow` process polling displays a topmost fullscreen overlay with a **5-second countdown**, then terminates the blocked process.
+  - **Scheduled Cold-Turkey Lock:** Configure days + time window; while active, disabling Detox, pausing, cancelling, and editing the blocklist are locked until the timeframe ends.
+
 ## [4.1.6] - 2026-12-18
 ### Voice Intelligence, Preloaded Kokoro, Offline Sherpa-ONNX ASR/KWS & Unrestricted Gemini AI
 - **Centralized Single-Speaker `SpeechManager` & Zero Silent Fallback:** Routed all speech requests through one serialized `SpeechManager` supporting **Play, Pause, Stop, Cancel, Queue, and Interrupt**. Fixed the race condition where cancelling or overlapping Kokoro triggered `FlutterTts` on the same message. When Kokoro (`af_heart` or `am_michael`) is selected, **ONLY Kokoro speaks**; errors display a clear banner with **Retry** and optional **Switch to Device Voice**. When Device Voice is selected, Kokoro is never initialized.

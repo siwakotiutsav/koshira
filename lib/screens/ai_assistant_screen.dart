@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../services/ai_assistant_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import 'ai_voice_preferences_screen.dart';
 
 class AiAssistantScreen extends StatefulWidget {
   final VoidCallback? onJumpToFocus;
@@ -56,15 +57,12 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
 
   AiActionType _selectedAction = AiActionType.planMyWeek;
   final _promptCtrl = TextEditingController();
-  final _transcriptEditCtrl = TextEditingController();
-  String? _lastSyncedTranscript;
   bool _showSettings = false;
   bool _hasInteracted = false;
 
   @override
   void dispose() {
     _promptCtrl.dispose();
-    _transcriptEditCtrl.dispose();
     super.dispose();
   }
 
@@ -132,14 +130,6 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         resp != null ||
         provider.chatMessages.isNotEmpty;
 
-    if (provider.pendingVoiceTranscript != null &&
-        _lastSyncedTranscript != provider.pendingVoiceTranscript) {
-      _lastSyncedTranscript = provider.pendingVoiceTranscript;
-      _transcriptEditCtrl.text = provider.pendingVoiceTranscript!;
-    } else if (provider.pendingVoiceTranscript == null) {
-      _lastSyncedTranscript = null;
-    }
-
     return Scaffold(
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
@@ -180,18 +170,13 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                   size: 18,
                 ),
                 label: Text(
-                  provider.isListeningVoice ? 'Listening...' : 'Push-to-Talk',
+                  provider.isListeningVoice
+                      ? 'Stop Listening'
+                      : (provider.voicePrefs.voiceType.isGeminiLive
+                          ? 'Gemini Live Push-to-Talk'
+                          : 'Push-to-Talk'),
                 ),
               ),
-              if (provider.voicePrefs.wakeWordEnabled)
-                Chip(
-                  avatar: Icon(
-                    Icons.record_voice_over_rounded,
-                    size: 16,
-                    color: aura.primaryAccent,
-                  ),
-                  label: Text('Wake: "${provider.voicePrefs.wakePhrase}"'),
-                ),
             ],
           ),
           const SizedBox(height: 16),
@@ -228,7 +213,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                       textInputAction: TextInputAction.send,
                       decoration: InputDecoration(
                         hintText:
-                            'Ask anything ("Explain quantum mechanics") or manage tasks ("Plan my week")...',
+                            'Koshira productivity command... e.g., "Plan my week", "Create task", "Start research session"',
                         suffixIcon: IconButton(
                           tooltip: 'Push-to-Talk Voice Command',
                           onPressed: provider.isAiBusy
@@ -304,11 +289,10 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                           ],
                         ],
                       ),
-                      if (provider.isListeningVoice ||
-                          provider.isWakeWordListening) ...[
+                      if (provider.isListeningVoice) ...[
                         const SizedBox(height: 4),
                         LinearProgressIndicator(
-                          value: (provider.micActivityLevel * 4).clamp(0.05, 1.0),
+                          value: (provider.micActivityLevel * 4).clamp(0.08, 1.0),
                           minHeight: 4,
                           borderRadius: BorderRadius.circular(4),
                         ),
@@ -326,82 +310,29 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
               ),
             ),
 
-            // Editable Live Offline Transcript Confirmation Card
-            if (provider.pendingVoiceTranscript != null) ...[
-              const SizedBox(height: 12),
-              Card(
-                color: aura.primaryAccent.withValues(alpha: 0.10),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Recognized Speech (Offline Sherpa-ONNX) — Edit if needed:',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _transcriptEditCtrl,
-                        decoration: const InputDecoration(
-                          hintText: 'Edit recognized command...',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: () =>
-                                provider.cancelPendingVoiceTranscript(),
-                            child: const Text('Cancel'),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton.icon(
-                            onPressed: () => provider
-                                .confirmPendingVoiceTranscript(
-                              _transcriptEditCtrl.text,
-                            ),
-                            icon: const Icon(Icons.check_rounded, size: 18),
-                            label: const Text('Run Command'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-
-            // Explicit Kokoro / Speech Error Banner (Never Silent Fallback!)
+            // Voice Fallback Notice Banner (e.g. Gemini Live HTTP 429 -> Device Voice)
             if (provider.lastSpeechError != null) ...[
               const SizedBox(height: 12),
               Card(
-                color: Colors.redAccent.withValues(alpha: 0.12),
+                color: Colors.orangeAccent.withValues(alpha: 0.14),
                 child: Padding(
                   padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      Text(
-                        provider.lastSpeechError!.message,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      const Icon(
+                        Icons.info_outline_rounded,
+                        color: Colors.orangeAccent,
                       ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          FilledButton.tonalIcon(
-                            onPressed: () => provider.retryLastSpeech(),
-                            icon: const Icon(Icons.refresh_rounded, size: 16),
-                            label: const Text('Retry'),
-                          ),
-                          OutlinedButton(
-                            onPressed: () =>
-                                provider.switchToDeviceVoiceAndRetry(),
-                            child: const Text('Switch to Device Voice'),
-                          ),
-                        ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          provider.lastSpeechError!.message,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: provider.dismissSpeechError,
+                        child: const Text('Dismiss'),
                       ),
                     ],
                   ),
@@ -909,13 +840,15 @@ class _AiSettingsPanel extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('AI Provider & Model Settings',
+            Text('Gemini Productivity AI Settings',
                 style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 6),
             Text(
-              'Default uses Google Gemini Free Tier (gemini-2.5-flash). Switch providers anytime or run 100% locally with Ollama.',
+              'Koshira uses Google Gemini (BYOK) strictly for productivity actions — Tasks, Calendar, Reminders, Research Mode, and Detox Mode.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            const SizedBox(height: 12),
+            const GeminiByokGuideCard(),
             const SizedBox(height: 14),
             DropdownButtonFormField<ExecutionPrivacyMode>(
               initialValue: privacy,
@@ -931,39 +864,13 @@ class _AiSettingsPanel extends StatelessWidget {
                 }
               },
             ),
-            const SizedBox(height: 4),
-            Text(
-              privacy.explanation,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<AiProviderType>(
-              initialValue: ai.provider,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'AI Provider'),
-              items: AiProviderType.values
-                  .map(
-                    (p) => DropdownMenuItem(
-                      value: p,
-                      child: Text(p.label, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (p) {
-                if (p != null) {
-                  provider.updateAiSettings(
-                    ai.copyWith(provider: p, model: p.defaultModel),
-                  );
-                }
-              },
-            ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: ai.provider.recommendedModels.contains(ai.model)
                   ? ai.model
                   : ai.provider.defaultModel,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Model'),
+              decoration: const InputDecoration(labelText: 'Gemini Model'),
               items: ai.provider.recommendedModels
                   .map(
                     (m) => DropdownMenuItem(
@@ -979,58 +886,17 @@ class _AiSettingsPanel extends StatelessWidget {
               },
             ),
             const SizedBox(height: 12),
-            if (ai.provider == AiProviderType.gemini)
-              TextFormField(
-                key: const ValueKey('gemini_key'),
-                initialValue: ai.geminiApiKey,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Google Gemini API Key (Free at aistudio.google.com)',
-                ),
-                onChanged: (v) =>
-                    provider.updateAiSettings(ai.copyWith(geminiApiKey: v)),
-              )
-            else if (ai.provider == AiProviderType.openai)
-              TextFormField(
-                key: const ValueKey('openai_key'),
-                initialValue: ai.openaiApiKey,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'OpenAI API Key'),
-                onChanged: (v) =>
-                    provider.updateAiSettings(ai.copyWith(openaiApiKey: v)),
-              )
-            else if (ai.provider == AiProviderType.openrouter)
-              TextFormField(
-                key: const ValueKey('openrouter_key'),
-                initialValue: ai.openrouterApiKey,
-                obscureText: true,
-                decoration:
-                    const InputDecoration(labelText: 'OpenRouter API Key'),
-                onChanged: (v) =>
-                    provider.updateAiSettings(ai.copyWith(openrouterApiKey: v)),
-              )
-            else if (ai.provider == AiProviderType.ollama)
-              TextFormField(
-                key: const ValueKey('ollama_url'),
-                initialValue: ai.ollamaBaseUrl,
-                decoration: const InputDecoration(
-                  labelText: 'Ollama Local Server URL',
-                  hintText: 'http://127.0.0.1:11434',
-                ),
-                onChanged: (v) =>
-                    provider.updateAiSettings(ai.copyWith(ollamaBaseUrl: v)),
-              )
-            else
-              TextFormField(
-                key: const ValueKey('npu_url'),
-                initialValue: ai.localNpuBaseUrl,
-                decoration: const InputDecoration(
-                  labelText: 'Local NPU / Foundry Local URL',
-                  hintText: 'http://127.0.0.1:5272/v1',
-                ),
-                onChanged: (v) =>
-                    provider.updateAiSettings(ai.copyWith(localNpuBaseUrl: v)),
+            TextFormField(
+              key: const ValueKey('gemini_key'),
+              initialValue: ai.geminiApiKey,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Google Gemini API Key (Stored Securely)',
+                hintText: 'AIza...',
               ),
+              onChanged: (v) =>
+                  provider.updateAiSettings(ai.copyWith(geminiApiKey: v)),
+            ),
             const SizedBox(height: 16),
             Container(
               width: double.infinity,

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
-import '../config/app_config.dart';
 import '../models/models.dart';
 
 enum AiActionType {
@@ -150,7 +149,7 @@ class AiAssistantResponse {
       recommendedFocus != null;
 }
 
-/// Abstract provider contract so Gemini, OpenAI, OpenRouter, and Ollama can be
+/// Abstract provider contract for Koshira's scoped productivity AI planner.
 /// swapped seamlessly without changing any UI code.
 abstract class AiProviderClient {
   Future<({String text, int tokens})> complete({
@@ -212,153 +211,6 @@ class GeminiProviderClient implements AiProviderClient {
         : '';
     final usage = data['usageMetadata'] as Map<String, dynamic>?;
     final tokens = (usage?['totalTokenCount'] as num?)?.toInt() ??
-        ((userPrompt.length + text.length) ~/ 4);
-    return (text: text.trim(), tokens: tokens);
-  }
-}
-
-class OpenAiCompatibleProviderClient implements AiProviderClient {
-  final String endpointHost;
-  final String endpointPath;
-  final Map<String, String> extraHeaders;
-
-  const OpenAiCompatibleProviderClient({
-    required this.endpointHost,
-    required this.endpointPath,
-    this.extraHeaders = const {},
-  });
-
-  @override
-  Future<({String text, int tokens})> complete({
-    required String systemPrompt,
-    required String userPrompt,
-    required String model,
-    required String apiKey,
-    required String baseUrl,
-  }) async {
-    final uri = Uri.https(endpointHost, endpointPath);
-    final resp = await http
-        .post(
-          uri,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $apiKey',
-            ...extraHeaders,
-          },
-          body: jsonEncode({
-            'model': model,
-            'messages': [
-              {'role': 'system', 'content': systemPrompt},
-              {'role': 'user', 'content': userPrompt},
-            ],
-            'temperature': 0.5,
-          }),
-        )
-        .timeout(const Duration(seconds: 25));
-
-    if (resp.statusCode != 200) {
-      throw Exception('$endpointHost HTTP ${resp.statusCode}');
-    }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final choices = data['choices'] as List<dynamic>? ?? [];
-    final text = choices.isNotEmpty
-        ? ((choices.first as Map<String, dynamic>)['message']
-                as Map<String, dynamic>)['content'] as String? ??
-            ''
-        : '';
-    final usage = data['usage'] as Map<String, dynamic>?;
-    final tokens = (usage?['total_tokens'] as num?)?.toInt() ??
-        ((userPrompt.length + text.length) ~/ 4);
-    return (text: text.trim(), tokens: tokens);
-  }
-}
-
-class OllamaProviderClient implements AiProviderClient {
-  @override
-  Future<({String text, int tokens})> complete({
-    required String systemPrompt,
-    required String userPrompt,
-    required String model,
-    required String apiKey,
-    required String baseUrl,
-  }) async {
-    final cleanBase = baseUrl.trim().isEmpty
-        ? 'http://127.0.0.1:11434'
-        : baseUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final uri = Uri.parse('$cleanBase/api/chat');
-    final resp = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'model': model,
-            'stream': false,
-            'messages': [
-              {'role': 'system', 'content': systemPrompt},
-              {'role': 'user', 'content': userPrompt},
-            ],
-          }),
-        )
-        .timeout(const Duration(seconds: 40));
-
-    if (resp.statusCode != 200) {
-      throw Exception('Ollama HTTP ${resp.statusCode}');
-    }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final msg = data['message'] as Map<String, dynamic>?;
-    final text = msg?['content'] as String? ?? '';
-    final tokens = ((userPrompt.length + text.length) ~/ 4);
-    return (text: text.trim(), tokens: tokens);
-  }
-}
-
-/// Local OpenAI-compatible NPU / Foundry Local / LM Studio client for
-/// Snapdragon X Elite (Windows AI Foundry Local), Apple Silicon MLX, or local
-/// GPU/NPU servers running quantized models completely offline.
-class LocalNpuProviderClient implements AiProviderClient {
-  @override
-  Future<({String text, int tokens})> complete({
-    required String systemPrompt,
-    required String userPrompt,
-    required String model,
-    required String apiKey,
-    required String baseUrl,
-  }) async {
-    final cleanBase = baseUrl.trim().isEmpty
-        ? 'http://127.0.0.1:5272/v1'
-        : baseUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final uri = Uri.parse(
-      cleanBase.endsWith('/chat/completions')
-          ? cleanBase
-          : '$cleanBase/chat/completions',
-    );
-    final resp = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'model': model,
-            'messages': [
-              {'role': 'system', 'content': systemPrompt},
-              {'role': 'user', 'content': userPrompt},
-            ],
-            'temperature': 0.4,
-          }),
-        )
-        .timeout(const Duration(seconds: 40));
-
-    if (resp.statusCode != 200) {
-      throw Exception('Local NPU HTTP ${resp.statusCode}');
-    }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final choices = data['choices'] as List<dynamic>? ?? [];
-    final text = choices.isNotEmpty
-        ? ((choices.first as Map<String, dynamic>)['message']
-                as Map<String, dynamic>)['content'] as String? ??
-            ''
-        : '';
-    final usage = data['usage'] as Map<String, dynamic>?;
-    final tokens = (usage?['total_tokens'] as num?)?.toInt() ??
         ((userPrompt.length + text.length) ~/ 4);
     return (text: text.trim(), tokens: tokens);
   }
@@ -526,23 +378,8 @@ class AiAssistantService {
     return blocks;
   }
 
-  static AiProviderClient clientFor(AiProviderType type) => switch (type) {
-        AiProviderType.gemini => GeminiProviderClient(),
-        AiProviderType.openai => const OpenAiCompatibleProviderClient(
-            endpointHost: 'api.openai.com',
-            endpointPath: '/v1/chat/completions',
-          ),
-        AiProviderType.openrouter => const OpenAiCompatibleProviderClient(
-            endpointHost: 'openrouter.ai',
-            endpointPath: '/api/v1/chat/completions',
-            extraHeaders: {
-              'HTTP-Referer': 'https://github.com/siwakotiutsav/koshira',
-              'X-Title': 'Koshira',
-            },
-          ),
-        AiProviderType.ollama => OllamaProviderClient(),
-        AiProviderType.localNpu => LocalNpuProviderClient(),
-      };
+  static AiProviderClient clientFor(AiProviderType type) =>
+      GeminiProviderClient();
 
   static Future<AiAssistantResponse> runAction({
     required AiActionType action,
@@ -561,9 +398,8 @@ class AiAssistantService {
       habits: habits,
     );
 
-    // Enforce Local Only privacy mode: never send data to cloud LLM providers.
-    if (privacyMode == ExecutionPrivacyMode.localOnly &&
-        !settings.provider.isLocalOffline) {
+    // Enforce Local Only privacy mode: never send data to cloud Gemini.
+    if (privacyMode == ExecutionPrivacyMode.localOnly) {
       return AiAssistantResponse(
         text: localPlan.text,
         actionType: action,
@@ -571,22 +407,15 @@ class AiAssistantService {
         suggestedTimeBlocks: localPlan.suggestedTimeBlocks,
         taskReschedules: localPlan.taskReschedules,
         recommendedFocus: localPlan.recommendedFocus,
-        providerUsed: 'Local Only Mode (Productivity Orchestrator)',
+        providerUsed: 'Local Only Mode (Productivity Engine)',
         estimatedTokens: 0,
         usedOfflineFallback: true,
       );
     }
 
-    final apiKey = settings.activeApiKey.isNotEmpty
-        ? settings.activeApiKey
-        : (settings.provider == AiProviderType.gemini
-            ? AppConfig.defaultGeminiApiKey
-            : '');
-
-    final canCallRemote =
-        !settings.provider.requiresApiKey || apiKey.trim().isNotEmpty;
-
-    if (!canCallRemote) {
+    // Strictly BYOK: never read any hardcoded developer API key.
+    final apiKey = settings.geminiApiKey.trim();
+    if (apiKey.isEmpty) {
       return localPlan;
     }
 
@@ -596,12 +425,12 @@ class AiAssistantService {
       habits: habits,
     );
     const systemPrompt =
-        'You are the Koshira AI Productivity Orchestrator. '
-        'Focus strictly on concrete productivity actions: schedule planning, time blocking, '
-        'focus sessions, task management, habit tracking, deadline management, and calendar optimization. '
-        'Do not engage in general chit-chat. Give concise, structured, action-ready bullet points with exact priorities and time blocks.';
+        'You are the Koshira Productivity Assistant. '
+        'Focus strictly on concrete productivity actions: tasks, calendar, reminders, '
+        'Research Mode focus sessions, and Detox Mode. '
+        'Do not engage in general chat. Give concise, structured, action-ready bullet points.';
     final fullPrompt =
-        'Orchestrator Action: ${action.title}\nUser request: ${userInput.trim().isEmpty ? '(use current schedule)' : userInput.trim()}\n\n$contextSummary';
+        'Productivity Action: ${action.title}\nUser request: ${userInput.trim().isEmpty ? '(use current schedule)' : userInput.trim()}\n\n$contextSummary';
 
     try {
       final client = clientFor(settings.provider);
@@ -610,9 +439,7 @@ class AiAssistantService {
         userPrompt: fullPrompt,
         model: settings.model,
         apiKey: apiKey,
-        baseUrl: settings.provider == AiProviderType.localNpu
-            ? settings.localNpuBaseUrl
-            : settings.ollamaBaseUrl,
+        baseUrl: '',
       );
       if (result.text.isEmpty) return localPlan;
       return AiAssistantResponse(

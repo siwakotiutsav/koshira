@@ -96,10 +96,9 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.record_voice_over_outlined),
-                  title: const Text('Voice & Wake Word Settings'),
+                  title: const Text('Voice Preferences'),
                   subtitle: Text(
-                    '${provider.voicePrefs.activeVoiceSummary} · '
-                    '${provider.voicePrefs.wakeWordEnabled ? 'Wake: "${provider.voicePrefs.wakePhrase}"' : 'Voice activation off (optional)'}',
+                    '${provider.voicePrefs.activeVoiceSummary} · Push-to-talk only',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.of(context).push(
@@ -654,18 +653,13 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                       await provider.updatePermissions(
                         perms.copyWith(microphoneEnabled: v),
                       );
-                      if (!v && provider.voicePrefs.wakeWordEnabled) {
-                        await provider.updateVoicePrefs(
-                          provider.voicePrefs.copyWith(wakeWordEnabled: false),
-                        );
-                      }
                       setModalState(() {});
                     },
-                    title: const Text('Microphone (On-Demand Only)'),
+                    title: const Text('Microphone (Push-to-Talk Only)'),
                     subtitle: Text(
                       perms.microphoneEnabled
-                          ? 'Enabled for Voice Activation / Wake Phrases'
-                          : 'Off — never requested automatically unless you enable Voice Activation',
+                          ? 'Enabled for on-demand push-to-talk voice commands'
+                          : 'Off — never requested automatically; no background wake-word listening',
                     ),
                   ),
                   const Divider(),

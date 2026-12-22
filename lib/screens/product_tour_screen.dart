@@ -89,9 +89,9 @@ class _ProductTourScreenState extends State<ProductTourScreen> {
       subtitle:
           'Koshira Productivity Assistant is built strictly for action — plan your week, break projects into tasks, create habits & reminders, and protect focus time directly inside Koshira.',
       highlights: [
-        'Direct actions on Tasks, Calendar & Focus',
-        'Gemini, OpenAI, OpenRouter or local Ollama',
-        'Local Only, Hybrid & Cloud privacy modes',
+        'Direct actions on Tasks, Calendar, Research & Detox',
+        'Google Gemini (BYOK) + built-in offline planner',
+        'Local-first privacy — zero developer cloud storage',
       ],
       icon: Icons.psychology_rounded,
     ),
@@ -781,14 +781,14 @@ class _ProductTourScreenState extends State<ProductTourScreen> {
         _mockRow(
           color: const Color(0xFFD8B4FE),
           icon: Icons.auto_awesome_rounded,
-          title: 'Gemini · OpenAI · OpenRouter',
-          trailing: 'Cloud',
+          title: 'Google Gemini (BYOK)',
+          trailing: 'Productivity',
         ),
         const SizedBox(height: 8),
         _mockRow(
           color: const Color(0xFF34D399),
           icon: Icons.memory_rounded,
-          title: 'Ollama Local Models',
+          title: 'Built-in Offline Planner',
           trailing: 'Offline',
         ),
       ],

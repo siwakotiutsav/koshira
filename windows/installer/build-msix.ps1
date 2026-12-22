@@ -2,7 +2,7 @@
   [Parameter(Mandatory=$true)][ValidateSet('x64','arm64')][string]$Arch,
   [Parameter(Mandatory=$true)][string]$ReleaseDir,
   [Parameter(Mandatory=$true)][string]$OutputMsix,
-  [string]$Version = '4.1.6.0',
+  [string]$Version = '4.5.0.0',
   [string]$IconPng = 'assets\icon\koshira_icon.png'
 )
 

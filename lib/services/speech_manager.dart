@@ -1,37 +1,38 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import '../models/models.dart';
-import 'kokoro_tts_service.dart';
+import 'device_bridge.dart';
+import 'gemini_live_service.dart';
 
 class SpeechRequest {
   final String text;
   final KoshiraVoiceSettings settings;
+  final String geminiApiKey;
   final String sourceTag;
 
   const SpeechRequest({
     required this.text,
     required this.settings,
+    this.geminiApiKey = '',
     this.sourceTag = 'general',
   });
 }
 
-/// Centralized single-speaker speech manager for all of Koshira.
-///
-/// Guarantees:
-/// - **Strictly one voice output at a time** (serialized queue + generation lock).
-/// - **Zero unexpected device fallback**: when Kokoro (`af_heart` or `am_michael`)
-///   is selected, ONLY Kokoro is invoked — `FlutterTts` is NEVER called.
-/// - **Zero unnecessary Kokoro initialization**: when Device Voice is selected,
-///   Kokoro is never loaded.
-/// - **Full playback controls**: `play` (interrupt), `enqueue`, `pause`,
-///   `resume`, `stop`, `cancelAll`, `retryLast`.
-/// - **Echo/mic suppression callback**: notifies wake-word / ASR capture while
-///   speech is active so Koshira never triggers its own wake word.
+/// Lean, zero-bloat centralized single-speaker Speech Manager for Koshira v4.5:
+/// - **Option 1 — Gemini Multimodal Live API (BYOK):** Push-to-talk / active
+///   session audio over WebSockets using the user's own API key from secure
+///   storage, with graceful HTTP 429 / connection error notice and automatic
+///   fallback to Device Voice.
+/// - **Option 2 — Device Voice (Default / Fallback):** `flutter_tts` choosing
+///   the highest-quality installed natural/enhanced OS voice on Android & Windows SAPI.
+/// - Strictly event-driven — never runs background preloading, LRU WAV caches,
+///   or startup auto-speech.
 class SpeechManager {
   final FlutterTts _deviceTts = FlutterTts();
-  final KokoroTtsService kokoro = KokoroTtsService();
+  final GeminiLiveService geminiLive = GeminiLiveService();
 
   final Queue<SpeechRequest> _queue = Queue<SpeechRequest>();
   bool _deviceTtsInitialized = false;
@@ -41,27 +42,26 @@ class SpeechManager {
   int _generation = 0;
 
   String _activeVoiceLabel = 'Device Voice';
-  String _lastUsedEngine = 'Device Voice';
+  String _lastUsedEngine = 'Device Voice (OS Natural)';
+  String _lastDiagnostic = 'Ready · Device Voice (zero background overhead)';
+  String _lastSpokenText = '';
+  bool _usedFallbackOnLastSpeech = false;
   List<Map<String, String>> _cachedDeviceVoices = [];
   SpeechErrorState? _lastError;
   SpeechRequest? _lastRequest;
   Completer<void>? _deviceSpeechCompleter;
 
   VoidCallback? onStateChanged;
-  void Function(bool isPlaying)? onPlaybackActiveChanged;
-
-  SpeechManager() {
-    kokoro.onStateChanged = () => onStateChanged?.call();
-  }
 
   bool get isSpeaking => _isSpeaking;
   bool get isPaused => _isPaused;
   int get queuedCount => _queue.length;
   String get activeVoiceLabel => _activeVoiceLabel;
   String get lastUsedEngine => _lastUsedEngine;
+  String get lastDiagnostic => _lastDiagnostic;
+  String get lastSpokenText => _lastSpokenText;
+  bool get usedFallbackOnLastSpeech => _usedFallbackOnLastSpeech;
   SpeechErrorState? get lastError => _lastError;
-  KokoroReadinessState get kokoroReadiness => kokoro.readiness;
-  String get lastDiagnostic => kokoro.lastDiagnostic;
 
   static const _femaleNames = [
     'aria',
@@ -188,36 +188,6 @@ class SpeechManager {
     }
   }
 
-  /// Synchronizes Kokoro preloading with the user's selected voice type:
-  /// - If Kokoro Female/Male is selected: asynchronously preloads + warms up.
-  /// - If Device Voice is selected: releases Kokoro if previously loaded (never initializes).
-  Future<void> syncPreloadForSettings(
-    KoshiraVoiceSettings settings, {
-    bool doWarmup = true,
-  }) async {
-    final pack = settings.voiceType.kokoroPack;
-    if (pack == null) {
-      if (kokoro.isEngineLoaded || kokoro.isPreloading) {
-        await kokoro.releaseIdleResources();
-      }
-      return;
-    }
-    await kokoro.preload(warmupPack: pack, doWarmup: doWarmup);
-  }
-
-  Future<void> handleLifecycle({
-    required bool isForeground,
-    required bool isDetached,
-    required KoshiraVoiceSettings settings,
-  }) {
-    return kokoro.handleLifecycle(
-      isForeground: isForeground,
-      isDetached: isDetached,
-      kokoroSelected: settings.voiceType.isKokoroOffline,
-      activePack: settings.voiceType.kokoroPack ?? KokoroVoicePack.afHeart,
-    );
-  }
-
   Future<void> _ensureDeviceTtsInitialized() async {
     if (_deviceTtsInitialized) return;
     _deviceTtsInitialized = true;
@@ -256,15 +226,13 @@ class SpeechManager {
             .where((m) => m['name']!.isNotEmpty)
             .toList();
       }
-    } catch (_) {
-      // Headless / test environment safe fallback.
-    }
+    } catch (_) {}
   }
 
-  /// Interrupts any active speech, clears pending items, and immediately plays [text].
   Future<void> play(
     String text,
     KoshiraVoiceSettings settings, {
+    String geminiApiKey = '',
     String sourceTag = 'direct',
   }) async {
     final cleaned = cleanForSpeech(text);
@@ -272,32 +240,32 @@ class SpeechManager {
 
     await cancelAll();
     _queue.add(
-      SpeechRequest(text: cleaned, settings: settings, sourceTag: sourceTag),
+      SpeechRequest(
+        text: cleaned,
+        settings: settings,
+        geminiApiKey: geminiApiKey,
+        sourceTag: sourceTag,
+      ),
     );
     await _drainQueue();
   }
 
-  /// Interrupts current speech immediately and plays [text] next.
-  Future<void> interrupt(
-    String text,
-    KoshiraVoiceSettings settings, {
-    String sourceTag = 'interrupt',
-  }) =>
-      play(text, settings, sourceTag: sourceTag);
-
-  /// Enqueues [text] so multiple sequential announcements never overlap or race.
   Future<void> enqueue(
     String text,
     KoshiraVoiceSettings settings, {
+    String geminiApiKey = '',
     String sourceTag = 'queued',
   }) async {
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
-
-    // Deduplicate identical consecutive requests
     if (_queue.isNotEmpty && _queue.last.text == cleaned) return;
     _queue.add(
-      SpeechRequest(text: cleaned, settings: settings, sourceTag: sourceTag),
+      SpeechRequest(
+        text: cleaned,
+        settings: settings,
+        geminiApiKey: geminiApiKey,
+        sourceTag: sourceTag,
+      ),
     );
     onStateChanged?.call();
     if (!_isProcessing) {
@@ -320,37 +288,35 @@ class SpeechManager {
     onStateChanged?.call();
   }
 
-  /// Stops the currently speaking utterance (advancing or clearing queue if [clearQueue]).
   Future<void> stop({bool clearQueue = true}) async {
     _generation++;
     _isPaused = false;
-    if (clearQueue) {
-      _queue.clear();
-    }
+    if (clearQueue) _queue.clear();
     if (_deviceSpeechCompleter != null && !_deviceSpeechCompleter!.isCompleted) {
       _deviceSpeechCompleter!.complete();
     }
-    await kokoro.stopPlayback();
+    await geminiLive.closeSession();
+    await DeviceBridge.stopWavFile();
     try {
       await _deviceTts.stop();
     } catch (_) {}
-    if (_isSpeaking) {
-      _isSpeaking = false;
-      onPlaybackActiveChanged?.call(false);
-    }
+    _isSpeaking = false;
     onStateChanged?.call();
   }
 
   Future<void> cancelAll() => stop(clearQueue: true);
 
-  /// Retries the most recent failed speech request with [overrideSettings] (optional).
-  Future<void> retryLast({KoshiraVoiceSettings? overrideSettings}) async {
+  Future<void> retryLast({
+    KoshiraVoiceSettings? overrideSettings,
+    String? overrideGeminiKey,
+  }) async {
     final prev = _lastRequest;
     if (prev == null) return;
     clearError();
     await play(
       prev.text,
       overrideSettings ?? prev.settings,
+      geminiApiKey: overrideGeminiKey ?? prev.geminiApiKey,
       sourceTag: prev.sourceTag,
     );
   }
@@ -358,98 +324,96 @@ class SpeechManager {
   Future<void> _drainQueue() async {
     if (_isProcessing) return;
     _isProcessing = true;
-
     try {
       while (_queue.isNotEmpty) {
         final req = _queue.removeFirst();
         _lastRequest = req;
+        _lastSpokenText = req.text;
+        _usedFallbackOnLastSpeech = false;
         final myGen = ++_generation;
         _lastError = null;
         _isPaused = false;
-
-        // Notify wake-word / mic capture BEFORE audio begins so echo cannot trigger wake word
         _isSpeaking = true;
-        onPlaybackActiveChanged?.call(true);
         onStateChanged?.call();
 
-        final kokoroPack = req.settings.voiceType.kokoroPack;
-        if (kokoroPack != null) {
-          // STRICT RULE: When Kokoro is selected, ONLY Kokoro may speak.
-          // NEVER invoke Device TTS silently.
-          await _speakWithKokoroOnly(req, kokoroPack, myGen);
+        if (req.settings.voiceType.isGeminiLive) {
+          final liveOk = await _speakWithGeminiLive(req, myGen);
+          if (!liveOk && _generation == myGen) {
+            // Automatic graceful fallback to Device Voice on HTTP 429 / connection error
+            await _speakWithDeviceVoice(req, myGen, isFallback: true);
+          }
         } else {
-          // STRICT RULE: When Device Voice is selected, ONLY Device TTS speaks.
-          // NEVER initialize Kokoro.
-          await _speakWithDeviceVoiceOnly(req, myGen);
+          await _speakWithDeviceVoice(req, myGen, isFallback: false);
         }
 
         if (_generation == myGen) {
           _isSpeaking = false;
-          onPlaybackActiveChanged?.call(false);
           onStateChanged?.call();
         }
       }
     } finally {
       _isProcessing = false;
-      if (_isSpeaking) {
-        _isSpeaking = false;
-        onPlaybackActiveChanged?.call(false);
-        onStateChanged?.call();
-      }
+      _isSpeaking = false;
+      onStateChanged?.call();
     }
   }
 
-  Future<void> _speakWithKokoroOnly(
-    SpeechRequest req,
-    KokoroVoicePack pack,
-    int myGen,
-  ) async {
-    _activeVoiceLabel = pack.displayName;
+  Future<bool> _speakWithGeminiLive(SpeechRequest req, int myGen) async {
+    _activeVoiceLabel = 'Gemini Live (${req.settings.voiceChoice.label})';
+    _lastDiagnostic = 'Connecting to Gemini Multimodal Live API...';
     onStateChanged?.call();
 
-    // Ensure Device TTS is completely silent before Kokoro speaks
-    try {
-      await _deviceTts.stop();
-    } catch (_) {}
-
-    final result = await kokoro.speakOffline(
-      text: req.text,
-      pack: pack,
-      speechRate: req.settings.speechRate,
+    final res = await geminiLive.synthesizeSpeechTurn(
+      apiKey: req.geminiApiKey,
+      textToSpeak: req.text,
+      voiceChoice: req.settings.voiceChoice,
       isCancelled: () => _generation != myGen,
-      isPaused: () => _isPaused,
     );
 
-    // If this speech request was intentionally cancelled/interrupted, exit cleanly!
-    // Never treat cancellation as a failure or trigger any fallback voice.
-    if (result.cancelled || _generation != myGen) {
-      return;
+    if (_generation != myGen) {
+      _deleteTempWav(res.audioWavPath);
+      return true;
     }
 
-    if (result.completed) {
-      _lastError = null;
-      _lastUsedEngine = 'Kokoro TTS (${pack.voiceId}) · 24 kHz Neural';
-      return;
+    if (res.success && res.audioWavPath != null) {
+      _lastUsedEngine = 'Gemini Multimodal Live API (24 kHz)';
+      _lastDiagnostic = 'Spoken via Gemini Live WebSocket';
+      onStateChanged?.call();
+      final played = await DeviceBridge.playWavFile(res.audioWavPath!);
+      _deleteTempWav(res.audioWavPath);
+      return played || _generation != myGen;
     }
 
-    // Kokoro genuinely failed: surface explicit error with Retry / Switch options —
-    // DO NOT silently speak with Device Voice!
-    final reason = result.error ?? kokoro.lastError ?? 'Kokoro engine unavailable';
-    _lastUsedEngine = 'Kokoro TTS (${pack.voiceId}) · Error';
+    // Surface a clean notice before automatically falling back to Device Voice
     _lastError = SpeechErrorState(
-      message: 'Kokoro (${pack.voiceId}) could not play: $reason',
+      message: res.error ??
+          'Gemini Live unavailable. Automatically switched to Device Voice.',
       failedText: req.text,
-      voiceType: req.settings.voiceType,
+      voiceType: KoshiraVoiceType.geminiLiveByok,
       occurredAt: DateTime.now(),
     );
+    _lastDiagnostic = _lastError!.message;
     onStateChanged?.call();
+    return false;
   }
 
-  Future<void> _speakWithDeviceVoiceOnly(
+  void _deleteTempWav(String? path) {
+    if (path == null || path.isEmpty) return;
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
+  }
+
+  Future<void> _speakWithDeviceVoice(
     SpeechRequest req,
-    int myGen,
-  ) async {
-    _lastUsedEngine = 'Device Voice';
+    int myGen, {
+    required bool isFallback,
+  }) async {
+    _usedFallbackOnLastSpeech = isFallback;
+    _lastUsedEngine = isFallback
+        ? 'Device Voice (Auto Fallback from Gemini Live)'
+        : 'Device Voice (OS Natural)';
     await _ensureDeviceTtsInitialized();
     if (_generation != myGen) return;
 
@@ -470,11 +434,13 @@ class SpeechManager {
         _activeVoiceLabel = choice.label;
       }
 
+      if (!isFallback) {
+        _lastDiagnostic = 'Device OS Natural Voice: $_activeVoiceLabel';
+      }
       if (_generation != myGen) return;
 
       _deviceSpeechCompleter = Completer<void>();
       final speakResult = await _deviceTts.speak(req.text);
-      // In Flutter test / headless harnesses flutter_tts may not fire completion callbacks
       if (speakResult != null && _deviceSpeechCompleter != null) {
         await _deviceSpeechCompleter!.future.timeout(
           Duration(seconds: (req.text.length ~/ 10).clamp(4, 90)),
@@ -482,13 +448,13 @@ class SpeechManager {
         );
       }
     } on MissingPluginException {
-      // Headless / test environment without native TTS channel — no user-facing error.
+      // Safe no-op in headless unit tests
     } catch (e) {
       if (_generation == myGen) {
         _lastError = SpeechErrorState(
-          message: 'Device Voice playback error: $e',
+          message: 'Device Voice error: $e',
           failedText: req.text,
-          voiceType: KoshiraVoiceType.deviceSystem,
+          voiceType: KoshiraVoiceType.deviceVoice,
           occurredAt: DateTime.now(),
         );
       }
@@ -499,6 +465,5 @@ class SpeechManager {
 
   Future<void> dispose() async {
     await cancelAll();
-    await kokoro.dispose();
   }
 }

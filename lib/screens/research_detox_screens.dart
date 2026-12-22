@@ -366,6 +366,16 @@ Future<List<String>?> showDeviceAppPickerSheet(
 /// Soft/Hard block enforcement mode, focus goal & duration).
 Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
   final provider = context.read<AuraProvider>();
+  if (provider.isDetoxColdTurkeyLocked) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Blocklist editing is locked during your scheduled Cold-Turkey window (${provider.detoxLockRemainingLabel}).',
+        ),
+      ),
+    );
+    return;
+  }
   final dm = provider.detoxMode;
   final apps = List<String>.from(dm.blockedApps);
   final sites = List<String>.from(dm.blockedWebsites);
@@ -608,16 +618,18 @@ class DetoxStatisticsScreen extends StatelessWidget {
     final provider = context.watch<AuraProvider>();
     final aura = context.aura;
     final dm = provider.detoxMode;
+    final isLocked = provider.isDetoxColdTurkeyLocked;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Detox Statistics'),
         actions: [
-          IconButton(
-            tooltip: 'Configure Block List',
-            onPressed: () => showConfigureDetoxBlockListDialog(context),
-            icon: const Icon(Icons.shield_outlined),
-          ),
+          if (!isLocked)
+            IconButton(
+              tooltip: 'Configure Block List',
+              onPressed: () => showConfigureDetoxBlockListDialog(context),
+              icon: const Icon(Icons.shield_outlined),
+            ),
         ],
       ),
       body: ListView(
@@ -679,39 +691,47 @@ class DetoxStatisticsScreen extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              if (dm.status == DetoxStatus.active) ...[
+              if (isLocked)
                 FilledButton.icon(
-                  onPressed: provider.pauseDetoxSession,
-                  icon: const Icon(Icons.pause_rounded, size: 18),
-                  label: const Text('Pause Detox'),
+                  onPressed: null,
+                  icon: const Icon(Icons.lock_rounded, size: 18),
+                  label: Text('Cold-Turkey Locked (${provider.detoxLockRemainingLabel})'),
+                )
+              else ...[
+                if (dm.status == DetoxStatus.active) ...[
+                  FilledButton.icon(
+                    onPressed: provider.pauseDetoxSession,
+                    icon: const Icon(Icons.pause_rounded, size: 18),
+                    label: const Text('Pause Detox'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => provider.stopDetoxSession(completed: true),
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: const Text('Finish Session'),
+                  ),
+                ] else if (dm.status == DetoxStatus.paused) ...[
+                  FilledButton.icon(
+                    onPressed: provider.resumeDetoxSession,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('Resume Existing Session'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => provider.stopDetoxSession(),
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: const Text('End Session'),
+                  ),
+                ] else
+                  FilledButton.icon(
+                    onPressed: provider.startDetoxSession,
+                    icon: const Icon(Icons.shield_rounded, size: 18),
+                    label: const Text('Start Detox Session'),
+                  ),
+                FilledButton.tonalIcon(
+                  onPressed: () => showConfigureDetoxBlockListDialog(context),
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('Configure Block List'),
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => provider.stopDetoxSession(completed: true),
-                  icon: const Icon(Icons.stop_rounded, size: 18),
-                  label: const Text('Finish Session'),
-                ),
-              ] else if (dm.status == DetoxStatus.paused) ...[
-                FilledButton.icon(
-                  onPressed: provider.resumeDetoxSession,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                  label: const Text('Resume Existing Session'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => provider.stopDetoxSession(),
-                  icon: const Icon(Icons.stop_rounded, size: 18),
-                  label: const Text('End Session'),
-                ),
-              ] else
-                FilledButton.icon(
-                  onPressed: provider.startDetoxSession,
-                  icon: const Icon(Icons.shield_rounded, size: 18),
-                  label: const Text('Start Detox Session'),
-                ),
-              FilledButton.tonalIcon(
-                onPressed: () => showConfigureDetoxBlockListDialog(context),
-                icon: const Icon(Icons.tune_rounded, size: 18),
-                label: const Text('Configure Block List'),
-              ),
+              ],
             ],
           ),
           const SizedBox(height: 20),

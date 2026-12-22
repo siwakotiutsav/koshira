@@ -1,15 +1,17 @@
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/os_overlay_bridge.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/shared_widgets.dart';
 import 'research_detox_screens.dart';
 
 /// Main Productivity Center of Koshira — a single, clean scrolling dashboard
-/// with zero internal sub-tabs or segmented selectors:
-/// Focus Sessions → Research Mode → Detox Mode → Statistics → History.
+/// with unified Research Mode (merged Focus + Research), hardened Detox Mode
+/// (system-level 5s blocking + Scheduled Cold-Turkey Lock), Statistics, and History.
 class FocusHabitsScreen extends StatefulWidget {
   const FocusHabitsScreen({super.key});
 
@@ -19,6 +21,30 @@ class FocusHabitsScreen extends StatefulWidget {
 
 class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
   final _milestoneCtrl = TextEditingController();
+  bool _hasOverlayPermission = true;
+  bool _hasDetoxAccess = true;
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshNativePermissions();
+  }
+
+  Future<void> _refreshNativePermissions() async {
+    if (!_isAndroid) return;
+    final overlay = await OsOverlayBridge.hasOverlayPermission();
+    final detox = await OsOverlayBridge.hasDetoxAccessPermission();
+    if (!mounted) return;
+    setState(() {
+      _hasOverlayPermission = overlay;
+      _hasDetoxAccess = detox;
+    });
+  }
 
   @override
   void dispose() {
@@ -30,6 +56,13 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
     final m = (total ~/ 60).toString().padLeft(2, '0');
     final s = (total % 60).toString().padLeft(2, '0');
     return '$m:$s';
+  }
+
+  String _formatHourMinute(int hour, int minute) {
+    final h12 = hour % 12 == 0 ? 12 : hour % 12;
+    final suffix = hour >= 12 ? 'PM' : 'AM';
+    final mm = minute.toString().padLeft(2, '0');
+    return '$h12:$mm $suffix';
   }
 
   Future<void> _showAddHabitDialog(BuildContext context) async {
@@ -114,6 +147,29 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
     }
   }
 
+  Future<void> _pickScheduleTime({
+    required BuildContext context,
+    required AuraProvider provider,
+    required bool isStart,
+  }) async {
+    if (provider.isDetoxColdTurkeyLocked) return;
+    final dm = provider.detoxMode;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(
+        hour: isStart ? dm.scheduleStartHour : dm.scheduleEndHour,
+        minute: isStart ? dm.scheduleStartMinute : dm.scheduleEndMinute,
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    await provider.updateDetoxSchedule(
+      startHour: isStart ? picked.hour : null,
+      startMinute: isStart ? picked.minute : null,
+      endHour: isStart ? null : picked.hour,
+      endMinute: isStart ? null : picked.minute,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AuraProvider>();
@@ -131,38 +187,44 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
             .clamp(0.0, 1.0);
     final now = DateTime.now();
 
-    final activeFocusDisplay = provider.isFocusRunning
-        ? _formatSeconds(provider.focusRemainingSeconds)
-        : 'Idle';
     final detoxActive = dm.status == DetoxStatus.active;
     final detoxPaused = dm.status == DetoxStatus.paused;
+    final isLocked = provider.isDetoxColdTurkeyLocked;
+    final lockRemaining = provider.detoxLockRemainingLabel;
+
+    const weekdayLabels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
     return Scaffold(
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 110),
         children: [
-          // Page Header (matches Tasks, Habits & Settings hierarchy)
+          // Page Header
           Text(
-            'Focus',
+            'Research & Detox',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 4),
           Text(
-            'Focus, Research, Detox, and progress in one clean dashboard',
+            'Unified Research Mode timer, OS-level floating overlay, hardened Detox blocking & progress',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),
 
           // ===================================================================
-          // 1. FOCUS SESSIONS
+          // 1. UNIFIED RESEARCH MODE (Merged Focus + Research)
           // ===================================================================
           _FocusSectionHeader(
-            icon: Icons.timer_rounded,
-            title: 'Focus Sessions',
-            subtitle: focusedTask != null
-                ? 'Active task: ${focusedTask.title}'
-                : fs.mode.subtitle,
+            icon: Icons.science_rounded,
+            title: 'Research Mode',
+            subtitle: rm.currentProject != 'Not set'
+                ? '${rm.currentProject} · ${rm.currentGoal}'
+                : (focusedTask != null
+                    ? 'Active task: ${focusedTask.title}'
+                    : fs.mode.subtitle),
             color: aura.primaryAccent,
+            trailingLabel: 'Edit Project',
+            onTrailingTap: () =>
+                _showEditResearchProjectDialog(context, provider),
           ),
           const SizedBox(height: 12),
 
@@ -211,7 +273,7 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
             const SizedBox(height: 12),
           ],
 
-          // Primary Focus Session Hero Card
+          // Primary Unified Research Mode Hero Timer Card
           Container(
             padding: const EdgeInsets.all(22),
             decoration: BoxDecoration(
@@ -224,6 +286,60 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
             ),
             child: Column(
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            rm.currentProject == 'Not set'
+                                ? 'UNIFIED RESEARCH SESSION'
+                                : rm.currentProject.toUpperCase(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            focusedTask?.title ?? rm.currentGoal,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Streak ${rm.researchStreakDays}d',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -287,7 +403,7 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                           const SizedBox(height: 2),
                           Text(
                             provider.isFocusRunning
-                                ? 'In Focus Flow'
+                                ? 'Research Active'
                                 : fs.mode.label,
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: 0.85),
@@ -313,9 +429,13 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                       ),
                       onPressed: () {
                         if (provider.isFocusRunning) {
-                          provider.openFullscreenSession(isResearch: false);
+                          provider.openFullscreenSession(isResearch: true);
                         } else {
-                          provider.startFullscreenFocusSession();
+                          provider.startResearchFocusSession(
+                            task: focusedTask,
+                            minutes: provider.focusDurationSeconds ~/ 60,
+                            openFullscreen: true,
+                          );
                         }
                       },
                       icon: Icon(
@@ -326,7 +446,7 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                       label: Text(
                         provider.isFocusRunning
                             ? 'Enter Fullscreen'
-                            : 'Start Focus Session',
+                            : 'Start Research Session',
                       ),
                     ),
                     if (provider.isFocusRunning)
@@ -340,6 +460,19 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                         onPressed: provider.toggleFocusTimer,
                         icon: const Icon(Icons.pause_rounded, size: 18),
                         label: const Text('Pause'),
+                      )
+                    else if (rm.lastSessionTaskId != null)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.5),
+                          ),
+                        ),
+                        onPressed: () =>
+                            provider.continuePreviousResearchSession(),
+                        icon: const Icon(Icons.history_rounded, size: 18),
+                        label: const Text('Resume Previous'),
                       ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -360,143 +493,34 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
 
           const SizedBox(height: 12),
 
-          // Task Binding, Focus Shield & AI Coach Card
+          // Unified Task Binding, Milestones & OS Floating Overlay Card
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  DropdownButtonFormField<String?>(
-                    initialValue:
-                        openTasks.any((t) => t.id == provider.focusedTaskId)
-                            ? provider.focusedTaskId
-                            : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Focus Task (optional)',
-                    ),
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('General Focus Session'),
-                      ),
-                      ...openTasks.map(
-                        (t) => DropdownMenuItem<String?>(
-                          value: t.id,
-                          child: Text(t.title, overflow: TextOverflow.ellipsis),
-                        ),
-                      ),
-                    ],
-                    onChanged: (id) {
-                      final match = id == null
-                          ? null
-                          : openTasks.firstWhere((t) => t.id == id);
-                      provider.bindTaskToFocus(match);
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: fs.suppressNotifications,
-                    onChanged: (v) => provider.updateFocusSettings(
-                      fs.copyWith(suppressNotifications: v),
-                    ),
-                    title: const Text('Suppress Notifications During Focus'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: fs.enableBreakReminders,
-                    onChanged: (v) => provider.updateFocusSettings(
-                      fs.copyWith(enableBreakReminders: v),
-                    ),
-                    title: const Text('Break Reminders'),
-                  ),
-                  const Divider(height: 18),
                   Row(
                     children: [
-                      Icon(Icons.auto_awesome_rounded,
-                          size: 16, color: aura.primaryAccent),
-                      const SizedBox(width: 6),
                       Expanded(
-                        child: Text(
-                          'Recommended: ${aiRec.minutes}m ${aiRec.mode.label} · ${aiRec.taskTitle}',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                        child: _DashboardMetricTile(
+                          label: "Today's Research",
+                          value: '${provider.researchFocusMinutesToday} min',
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () async {
-                          await provider.startAiRecommendedFocusSession(
-                            autoStart: true,
-                          );
-                          provider.openFullscreenSession(isResearch: false);
-                        },
-                        child: const Text('Start'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 20),
-            child: Divider(height: 1),
-          ),
-
-          // ===================================================================
-          // 2. RESEARCH MODE (Underneath Focus Sessions)
-          // ===================================================================
-          _FocusSectionHeader(
-            icon: Icons.science_rounded,
-            title: 'Research Mode',
-            subtitle: 'Deep academic & project work',
-            color: aura.secondaryAccent,
-            trailingLabel: 'Edit Project',
-            onTrailingTap: () =>
-                _showEditResearchProjectDialog(context, provider),
-          ),
-          const SizedBox(height: 12),
-
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.folder_special_rounded,
-                        size: 20,
-                        color: aura.primaryAccent,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Current Project',
-                              style: Theme.of(context).textTheme.labelSmall,
-                            ),
-                            Text(
-                              rm.currentProject,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ],
+                        child: _DashboardMetricTile(
+                          label: 'Weekly Research',
+                          value: '${provider.researchFocusMinutesThisWeek} min',
                         ),
                       ),
-                      _PillBadge(
-                        label: 'Streak: ${rm.researchStreakDays} d',
-                        color: aura.primaryAccent,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _DashboardMetricTile(
+                          label: 'Research Tasks',
+                          value: '${researchTasks.length} open',
+                        ),
                       ),
                     ],
                   ),
@@ -504,69 +528,114 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                   Row(
                     children: [
                       Expanded(
-                        child: _DashboardMetricTile(
-                          label: 'Current Focus Session',
-                          value: activeFocusDisplay,
+                        child: DropdownButtonFormField<String?>(
+                          initialValue: openTasks.any(
+                                  (t) => t.id == provider.focusedTaskId)
+                              ? provider.focusedTaskId
+                              : null,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Active Task / Goal (optional)',
+                          ),
+                          items: [
+                            const DropdownMenuItem<String?>(
+                              value: null,
+                              child: Text('General Research Session'),
+                            ),
+                            ...openTasks.map(
+                              (t) => DropdownMenuItem<String?>(
+                                value: t.id,
+                                child: Text(
+                                  t.title,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (id) {
+                            final match = id == null
+                                ? null
+                                : openTasks.firstWhere((t) => t.id == id);
+                            provider.bindTaskToFocus(match);
+                          },
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _DashboardMetricTile(
-                          label: "Today's Research Time",
-                          value: '${provider.researchFocusMinutesToday} min',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _DashboardMetricTile(
-                          label: 'Weekly Research Time',
-                          value: '${provider.researchFocusMinutesThisWeek} min',
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _DashboardMetricTile(
-                          label: 'Research Tasks Remaining',
-                          value: '${researchTasks.length} remaining',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () => provider.startResearchFocusSession(
-                          openFullscreen: true,
-                        ),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: const Text('Start Research Session'),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: () =>
-                            provider.continuePreviousResearchSession(),
-                        icon: const Icon(Icons.replay_rounded, size: 18),
-                        label: const Text('Resume Session'),
-                      ),
-                      OutlinedButton.icon(
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: 'Create Research Task',
                         onPressed: () => showCreateResearchTaskDialog(context),
-                        icon: const Icon(Icons.add_task_rounded, size: 18),
-                        label: const Text('Create Research Task'),
+                        icon: const Icon(Icons.add_task_rounded),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
 
-                  const Divider(height: 24),
+                  // OS-level Floating Timer Overlay Status / Permission Prompt
+                  if (_isAndroid && !_hasOverlayPermission)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: aura.primaryAccent.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: aura.primaryAccent.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.picture_in_picture_alt_rounded,
+                            color: aura.primaryAccent,
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'Allow "Display over other apps" to show the live OS-level floating timer bubble when Koshira is minimized.',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            onPressed: () async {
+                              await OsOverlayBridge.requestOverlayPermission();
+                              await Future<void>.delayed(
+                                const Duration(milliseconds: 500),
+                              );
+                              await _refreshNativePermissions();
+                            },
+                            child: const Text('Allow'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_isWindows || _isAndroid)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.picture_in_picture_alt_rounded,
+                            size: 16,
+                            color: aura.primaryAccent,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _isWindows
+                                  ? 'Minimizing Koshira during an active session shows a draggable always-on-top corner timer over other windows.'
+                                  : 'Minimizing Koshira during an active session shows an OS-level floating timer bubble over other apps.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
 
-                  // Inline Milestones & Tasks inside Research Mode card
+                  // Checkable Optional Milestones
+                  const Divider(height: 18),
                   Text(
-                    'Milestones (${rm.milestones.where((m) => m.isCompleted).length}/${rm.milestones.length})',
+                    'Optional Milestones (${rm.milestones.where((m) => m.isCompleted).length}/${rm.milestones.length})',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                   const SizedBox(height: 8),
@@ -655,11 +724,58 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                                 task: t,
                                 openFullscreen: true,
                               ),
-                              child: const Text('Focus'),
+                              child: const Text('Start'),
                             ),
                           ),
                         ),
                   ],
+
+                  const Divider(height: 18),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: fs.suppressNotifications,
+                    onChanged: (v) => provider.updateFocusSettings(
+                      fs.copyWith(suppressNotifications: v),
+                    ),
+                    title: const Text('Suppress Notifications During Session'),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: fs.enableBreakReminders,
+                    onChanged: (v) => provider.updateFocusSettings(
+                      fs.copyWith(enableBreakReminders: v),
+                    ),
+                    title: const Text('Break Reminders'),
+                  ),
+                  const Divider(height: 18),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 16,
+                        color: aura.primaryAccent,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Recommended: ${aiRec.minutes}m ${aiRec.mode.label} · ${aiRec.taskTitle}',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          await provider.startAiRecommendedFocusSession(
+                            autoStart: true,
+                          );
+                          provider.openFullscreenSession(isResearch: true);
+                        },
+                        child: const Text('Start'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -671,12 +787,13 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
           ),
 
           // ===================================================================
-          // 3. DETOX MODE (Below Research Mode)
+          // 2. HARDENED DETOX MODE (System Blocking + 5s Auto-Close + Schedule Lock)
           // ===================================================================
           _FocusSectionHeader(
             icon: Icons.shield_rounded,
             title: 'Detox Mode',
-            subtitle: '${dm.blockMode.label} · Anti-distraction protection',
+            subtitle:
+                '${dm.blockMode.label} · OS-level blocking with 5s auto-close',
             color: aura.googleBadge,
             trailingLabel: 'Preview Overlay',
             onTrailingTap: () => provider.triggerDetoxBlockOverlay(
@@ -695,16 +812,64 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (isLocked) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.deepOrange.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.deepOrange.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.lock_clock_rounded,
+                            color: Colors.deepOrange,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Cold-Turkey Schedule Lock Active · $lockRemaining',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                    color: Colors.deepOrange,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                const Text(
+                                  'Disabling Detox, cancelling the session, and editing your blocklist are locked until this scheduled window ends.',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
                   Row(
                     children: [
                       Icon(
-                        detoxActive
-                            ? Icons.verified_user_rounded
-                            : Icons.shield_outlined,
+                        isLocked
+                            ? Icons.lock_rounded
+                            : (detoxActive
+                                ? Icons.verified_user_rounded
+                                : Icons.shield_outlined),
                         size: 20,
-                        color: detoxActive
-                            ? aura.googleBadge
-                            : aura.primaryAccent,
+                        color: isLocked
+                            ? Colors.deepOrange
+                            : (detoxActive
+                                ? aura.googleBadge
+                                : aura.primaryAccent),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -726,10 +891,12 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                         ),
                       ),
                       _PillBadge(
-                        label: dm.status.label,
-                        color: detoxActive
-                            ? aura.googleBadge
-                            : aura.primaryAccent,
+                        label: isLocked ? 'Locked' : dm.status.label,
+                        color: isLocked
+                            ? Colors.deepOrange
+                            : (detoxActive
+                                ? aura.googleBadge
+                                : aura.primaryAccent),
                       ),
                     ],
                   ),
@@ -771,49 +938,229 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                       ),
                     ],
                   ),
+
+                  // Android System-Level Blocker Permissions
+                  if (_isAndroid &&
+                      (!_hasOverlayPermission || !_hasDetoxAccess)) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: aura.googleBadge.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: aura.googleBadge.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Enable System-Level Background Blocking',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Grant Overlay + Accessibility (or Usage Access) so Koshira detects blocked apps in the background and returns to Home after 5 seconds.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (!_hasOverlayPermission)
+                                FilledButton.tonal(
+                                  onPressed: () async {
+                                    await OsOverlayBridge
+                                        .requestOverlayPermission();
+                                    await Future<void>.delayed(
+                                      const Duration(milliseconds: 500),
+                                    );
+                                    await _refreshNativePermissions();
+                                  },
+                                  child: const Text('Grant Overlay'),
+                                ),
+                              if (!_hasDetoxAccess) ...[
+                                FilledButton.tonal(
+                                  onPressed: () async {
+                                    await OsOverlayBridge
+                                        .requestAccessibilityPermission();
+                                    await Future<void>.delayed(
+                                      const Duration(milliseconds: 500),
+                                    );
+                                    await _refreshNativePermissions();
+                                  },
+                                  child: const Text('Enable App Blocker'),
+                                ),
+                                OutlinedButton(
+                                  onPressed: () async {
+                                    await OsOverlayBridge
+                                        .requestUsageStatsPermission();
+                                    await Future<void>.delayed(
+                                      const Duration(milliseconds: 500),
+                                    );
+                                    await _refreshNativePermissions();
+                                  },
+                                  child: const Text('Usage Access'),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (detoxActive)
+                      if (isLocked)
                         FilledButton.icon(
-                          onPressed: provider.pauseDetoxSession,
-                          icon: const Icon(Icons.pause_rounded, size: 18),
-                          label: const Text('Pause Detox'),
+                          onPressed: null,
+                          icon: const Icon(Icons.lock_rounded, size: 18),
+                          label: Text('Locked ($lockRemaining)'),
                         )
-                      else
-                        FilledButton.icon(
-                          onPressed: provider.startDetoxSession,
-                          icon: const Icon(Icons.shield_rounded, size: 18),
-                          label: const Text('Start Detox Session'),
-                        ),
-                      FilledButton.tonalIcon(
-                        onPressed: () =>
-                            showConfigureDetoxBlockListDialog(context),
-                        icon: const Icon(Icons.tune_rounded, size: 18),
-                        label: const Text('Configure Blocking'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          if (detoxPaused) {
-                            provider.resumeDetoxSession();
-                          } else if (!detoxActive) {
-                            provider.startDetoxSession();
-                          }
-                        },
-                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: const Text('Resume Session'),
-                      ),
-                      if (detoxActive || detoxPaused)
-                        TextButton.icon(
+                      else ...[
+                        if (detoxActive)
+                          FilledButton.icon(
+                            onPressed: provider.pauseDetoxSession,
+                            icon: const Icon(Icons.pause_rounded, size: 18),
+                            label: const Text('Pause Detox'),
+                          )
+                        else
+                          FilledButton.icon(
+                            onPressed: provider.startDetoxSession,
+                            icon: const Icon(Icons.shield_rounded, size: 18),
+                            label: const Text('Start Detox Session'),
+                          ),
+                        FilledButton.tonalIcon(
                           onPressed: () =>
-                              provider.stopDetoxSession(completed: false),
-                          icon: const Icon(Icons.stop_rounded, size: 18),
-                          label: const Text('End'),
+                              showConfigureDetoxBlockListDialog(context),
+                          icon: const Icon(Icons.tune_rounded, size: 18),
+                          label: const Text('Configure Blocking'),
                         ),
+                        if (detoxPaused)
+                          OutlinedButton.icon(
+                            onPressed: provider.resumeDetoxSession,
+                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                            label: const Text('Resume Session'),
+                          ),
+                        if (detoxActive || detoxPaused)
+                          TextButton.icon(
+                            onPressed: () =>
+                                provider.stopDetoxSession(completed: false),
+                            icon: const Icon(Icons.stop_rounded, size: 18),
+                            label: const Text('End'),
+                          ),
+                      ],
                     ],
                   ),
+
+                  const Divider(height: 24),
+
+                  // Scheduled Cold-Turkey Lock Section
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: dm.scheduleEnabled,
+                    onChanged: isLocked
+                        ? null
+                        : (v) => provider.updateDetoxSchedule(
+                              scheduleEnabled: v,
+                            ),
+                    secondary: Icon(
+                      isLocked
+                          ? Icons.lock_rounded
+                          : Icons.schedule_rounded,
+                      color: isLocked ? Colors.deepOrange : aura.primaryAccent,
+                    ),
+                    title: const Text('Scheduled Cold-Turkey Lock'),
+                    subtitle: Text(
+                      dm.scheduleEnabled
+                          ? '${dm.scheduleWindowLabel}${isLocked ? ' · Locked ($lockRemaining)' : ''}'
+                          : 'Auto-enforce Detox on chosen days & hours with unlock disabled',
+                    ),
+                  ),
+                  if (dm.scheduleEnabled) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: List.generate(7, (idx) {
+                        final day = idx + 1;
+                        final selected = dm.scheduleDays.contains(day);
+                        return FilterChip(
+                          label: Text(weekdayLabels[idx]),
+                          selected: selected,
+                          onSelected: isLocked
+                              ? null
+                              : (on) {
+                                  final next = List<int>.from(dm.scheduleDays);
+                                  if (on && !next.contains(day)) {
+                                    next.add(day);
+                                  } else if (!on && next.length > 1) {
+                                    next.remove(day);
+                                  }
+                                  next.sort();
+                                  provider.updateDetoxSchedule(
+                                    scheduleDays: next,
+                                  );
+                                },
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: isLocked
+                                ? null
+                                : () => _pickScheduleTime(
+                                      context: context,
+                                      provider: provider,
+                                      isStart: true,
+                                    ),
+                            icon: const Icon(Icons.schedule_rounded, size: 16),
+                            label: Text(
+                              'Start: ${_formatHourMinute(dm.scheduleStartHour, dm.scheduleStartMinute)}',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: isLocked
+                                ? null
+                                : () => _pickScheduleTime(
+                                      context: context,
+                                      provider: provider,
+                                      isStart: false,
+                                    ),
+                            icon: const Icon(
+                              Icons.lock_clock_rounded,
+                              size: 16,
+                            ),
+                            label: Text(
+                              'End: ${_formatHourMinute(dm.scheduleEndHour, dm.scheduleEndMinute)}',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      isLocked
+                          ? 'Schedule is locked until this timeframe finishes.'
+                          : 'Once the scheduled window begins, Detox Mode activates automatically and cannot be disabled, paused, or edited until it ends.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -825,12 +1172,12 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
           ),
 
           // ===================================================================
-          // 4. STATISTICS (+ Daily Habits)
+          // 3. STATISTICS (+ Daily Habits)
           // ===================================================================
           _FocusSectionHeader(
             icon: Icons.bar_chart_rounded,
             title: 'Statistics',
-            subtitle: 'Daily focus, research & detox progress',
+            subtitle: 'Daily research, detox & habit progress',
             color: aura.primaryAccent,
             trailingLabel: 'New Habit',
             onTrailingTap: () => _showAddHabitDialog(context),
@@ -841,9 +1188,9 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
             children: [
               Expanded(
                 child: _StatSummaryCard(
-                  icon: Icons.timer_rounded,
-                  label: 'Focus Today',
-                  value: '${provider.focusMinutesToday}m',
+                  icon: Icons.science_rounded,
+                  label: 'Research Today',
+                  value: '${provider.researchFocusMinutesToday}m',
                   subtitle: '${provider.completedFocusSessionsToday} sessions',
                   color: aura.primaryAccent,
                 ),
@@ -851,7 +1198,7 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: _StatSummaryCard(
-                  icon: Icons.science_rounded,
+                  icon: Icons.local_fire_department_rounded,
                   label: 'Research Week',
                   value: '${provider.researchFocusMinutesThisWeek}m',
                   subtitle: '${rm.researchStreakDays}d streak',
@@ -901,12 +1248,12 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
           ),
 
           // ===================================================================
-          // 5. HISTORY (Focus · Research · Detox)
+          // 4. HISTORY (Research · Detox)
           // ===================================================================
           _FocusSectionHeader(
             icon: Icons.history_rounded,
             title: 'History',
-            subtitle: 'Recent Focus, Research & Detox sessions',
+            subtitle: 'Recent Research & Detox sessions',
             color: aura.secondaryAccent,
           ),
           const SizedBox(height: 12),
@@ -918,12 +1265,27 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Text(
-                  'Your completed Focus, Research, and Detox sessions will appear here.',
+                  'Your completed Research and Detox sessions will appear here.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
             )
           else ...[
+            ...rm.history.take(6).map(
+                  (rec) => Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.science_rounded,
+                        color: aura.secondaryAccent,
+                      ),
+                      title: Text(rec.projectName),
+                      subtitle: Text(
+                        'Research · ${rec.durationMinutes} min · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
+                      ),
+                    ),
+                  ),
+                ),
             ...provider.focusHistory.take(6).map(
                   (rec) => Card(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -931,19 +1293,6 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                       leading:
                           Icon(Icons.timer_rounded, color: aura.primaryAccent),
                       title: Text(rec.taskTitle ?? rec.mode.label),
-                      subtitle: Text(
-                        'Focus · ${rec.durationMinutes} min · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
-                      ),
-                    ),
-                  ),
-                ),
-            ...rm.history.take(6).map(
-                  (rec) => Card(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    child: ListTile(
-                      leading: Icon(Icons.science_rounded,
-                          color: aura.secondaryAccent),
-                      title: Text(rec.projectName),
                       subtitle: Text(
                         'Research · ${rec.durationMinutes} min · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
                       ),

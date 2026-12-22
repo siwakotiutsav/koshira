@@ -19,7 +19,6 @@ env:
     --dart-define=GOOGLE_CLIENT_ID_DESKTOP=${{ secrets.GOOGLE_CLIENT_ID_DESKTOP }}
     --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
     --dart-define=OUTLOOK_CLIENT_ID=${{ secrets.OUTLOOK_CLIENT_ID }}
-    --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
 
 jobs:
   analyze_and_test:
@@ -50,19 +49,6 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Bundle built-in Kokoro TTS + Sherpa-ONNX KWS & Streaming ASR models
-        run: |
-          curl -fSL -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-          tar -xjf /tmp/kokoro.tar.bz2 -C /tmp
-          mkdir -p assets/kokoro assets/sherpa_kws assets/sherpa_asr
-          cp /tmp/kokoro-int8-multi-lang-v1_0/model.int8.onnx /tmp/kokoro-int8-multi-lang-v1_0/voices.bin /tmp/kokoro-int8-multi-lang-v1_0/tokens.txt /tmp/kokoro-int8-multi-lang-v1_0/lexicon-us-en.txt assets/kokoro/
-          curl -fSL -o /tmp/kws.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
-          tar -xjf /tmp/kws.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/*.int8.onnx /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt assets/sherpa_kws/
-          curl -fSL -o /tmp/asr.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-          tar -xjf /tmp/asr.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/*.int8.onnx /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/tokens.txt assets/sherpa_asr/
-          ls -lh assets/kokoro/ assets/sherpa_kws/ assets/sherpa_asr/
       - name: Configure persistent Android release keystore (if secrets are set)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -103,33 +89,6 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Bundle built-in Kokoro TTS + Sherpa-ONNX KWS & Streaming ASR models
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP "kokoro.tar.bz2"
-          curl.exe -fSL -o $archive https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download Kokoro model archive" }
-          tar -xjf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Kokoro model archive" }
-          $src = Join-Path $env:RUNNER_TEMP "kokoro-int8-multi-lang-v1_0"
-          New-Item -ItemType Directory -Force -Path assets/kokoro,assets/sherpa_kws,assets/sherpa_asr | Out-Null
-          Copy-Item "$src\model.int8.onnx","$src\voices.bin","$src\tokens.txt","$src\lexicon-us-en.txt" assets/kokoro/ -Force
-
-          $kwsArchive = Join-Path $env:RUNNER_TEMP "kws.tar.bz2"
-          curl.exe -fSL -o $kwsArchive https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download KWS model archive" }
-          tar -xjf $kwsArchive -C $env:RUNNER_TEMP
-          $kwsSrc = Join-Path $env:RUNNER_TEMP "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
-          Copy-Item "$kwsSrc\*.int8.onnx","$kwsSrc\tokens.txt" assets/sherpa_kws/ -Force
-
-          $asrArchive = Join-Path $env:RUNNER_TEMP "asr.tar.bz2"
-          curl.exe -fSL -o $asrArchive https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download ASR model archive" }
-          tar -xjf $asrArchive -C $env:RUNNER_TEMP
-          $asrSrc = Join-Path $env:RUNNER_TEMP "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
-          Copy-Item "$asrSrc\*.int8.onnx","$asrSrc\tokens.txt" assets/sherpa_asr/ -Force
-
-          Get-ChildItem assets/kokoro/,assets/sherpa_kws/,assets/sherpa_asr/
       - name: Build Windows x64 release
         shell: pwsh
         run: |
@@ -137,8 +96,7 @@ jobs:
             --dart-define=GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} `
             --dart-define=GOOGLE_CLIENT_ID_DESKTOP=${{ secrets.GOOGLE_CLIENT_ID_DESKTOP }} `
             --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} `
-            --dart-define=OUTLOOK_CLIENT_ID=${{ secrets.OUTLOOK_CLIENT_ID }} `
-            --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+            --dart-define=OUTLOOK_CLIENT_ID=${{ secrets.OUTLOOK_CLIENT_ID }}
       - name: Authenticode sign Windows x64 executable (if certificate secret is set)
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
@@ -159,14 +117,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath release-artifacts/Koshira-Windows-x64.zip
-          & .\windows\installer\build-msix.ps1 -Arch x64 -Version 4.1.6.0 -ReleaseDir build/windows/x64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-x64.msix
+          & .\windows\installer\build-msix.ps1 -Arch x64 -Version 4.5.0.0 -ReleaseDir build/windows/x64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-x64.msix
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc /DArch=x64 /DAppVersion=4.1.6 "/DSourceDir=$PWD\build\windows\x64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
+          & $iscc /DArch=x64 /DAppVersion=4.5.0 "/DSourceDir=$PWD\build\windows\x64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: koshira-windows
@@ -187,33 +145,6 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: flutter pub get
-      - name: Bundle built-in Kokoro TTS + Sherpa-ONNX KWS & Streaming ASR models
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP "kokoro.tar.bz2"
-          curl.exe -fSL -o $archive https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download Kokoro model archive" }
-          tar -xjf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Kokoro model archive" }
-          $src = Join-Path $env:RUNNER_TEMP "kokoro-int8-multi-lang-v1_0"
-          New-Item -ItemType Directory -Force -Path assets/kokoro,assets/sherpa_kws,assets/sherpa_asr | Out-Null
-          Copy-Item "$src\model.int8.onnx","$src\voices.bin","$src\tokens.txt","$src\lexicon-us-en.txt" assets/kokoro/ -Force
-
-          $kwsArchive = Join-Path $env:RUNNER_TEMP "kws.tar.bz2"
-          curl.exe -fSL -o $kwsArchive https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download KWS model archive" }
-          tar -xjf $kwsArchive -C $env:RUNNER_TEMP
-          $kwsSrc = Join-Path $env:RUNNER_TEMP "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
-          Copy-Item "$kwsSrc\*.int8.onnx","$kwsSrc\tokens.txt" assets/sherpa_kws/ -Force
-
-          $asrArchive = Join-Path $env:RUNNER_TEMP "asr.tar.bz2"
-          curl.exe -fSL -o $asrArchive https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download ASR model archive" }
-          tar -xjf $asrArchive -C $env:RUNNER_TEMP
-          $asrSrc = Join-Path $env:RUNNER_TEMP "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
-          Copy-Item "$asrSrc\*.int8.onnx","$asrSrc\tokens.txt" assets/sherpa_asr/ -Force
-
-          Get-ChildItem assets/kokoro/,assets/sherpa_kws/,assets/sherpa_asr/
       - name: Build Windows ARM64 release
         shell: pwsh
         run: |
@@ -221,8 +152,7 @@ jobs:
             --dart-define=GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} `
             --dart-define=GOOGLE_CLIENT_ID_DESKTOP=${{ secrets.GOOGLE_CLIENT_ID_DESKTOP }} `
             --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} `
-            --dart-define=OUTLOOK_CLIENT_ID=${{ secrets.OUTLOOK_CLIENT_ID }} `
-            --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+            --dart-define=OUTLOOK_CLIENT_ID=${{ secrets.OUTLOOK_CLIENT_ID }}
       - name: Authenticode sign Windows ARM64 executable (if certificate secret is set)
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
@@ -246,14 +176,14 @@ jobs:
             throw "Expected native ARM64 output at build/windows/arm64/runner/Release"
           }
           Compress-Archive -Path build/windows/arm64/runner/Release/* -DestinationPath release-artifacts/Koshira-Windows-arm64.zip
-          & .\windows\installer\build-msix.ps1 -Arch arm64 -Version 4.1.6.0 -ReleaseDir build/windows/arm64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-arm64.msix
+          & .\windows\installer\build-msix.ps1 -Arch arm64 -Version 4.5.0.0 -ReleaseDir build/windows/arm64/runner/Release -OutputMsix release-artifacts/Koshira-Windows-arm64.msix
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc /DArch=arm64 /DAppVersion=4.1.6 "/DSourceDir=$PWD\build\windows\arm64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
+          & $iscc /DArch=arm64 /DAppVersion=4.5.0 "/DSourceDir=$PWD\build\windows\arm64\runner\Release" "/DOutputDir=$PWD\release-artifacts" windows\installer\koshira-setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: koshira-windows-arm64
@@ -268,25 +198,12 @@ jobs:
       - name: Install Linux GTK build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsecret-1-dev libjsoncpp-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Bundle built-in Kokoro TTS + Sherpa-ONNX KWS & Streaming ASR models
-        run: |
-          curl -fSL -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-          tar -xjf /tmp/kokoro.tar.bz2 -C /tmp
-          mkdir -p assets/kokoro assets/sherpa_kws assets/sherpa_asr
-          cp /tmp/kokoro-int8-multi-lang-v1_0/model.int8.onnx /tmp/kokoro-int8-multi-lang-v1_0/voices.bin /tmp/kokoro-int8-multi-lang-v1_0/tokens.txt /tmp/kokoro-int8-multi-lang-v1_0/lexicon-us-en.txt assets/kokoro/
-          curl -fSL -o /tmp/kws.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
-          tar -xjf /tmp/kws.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/*.int8.onnx /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt assets/sherpa_kws/
-          curl -fSL -o /tmp/asr.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-          tar -xjf /tmp/asr.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/*.int8.onnx /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/tokens.txt assets/sherpa_asr/
-          ls -lh assets/kokoro/ assets/sherpa_kws/ assets/sherpa_asr/
       - run: flutter build linux --release $DART_DEFINES
       - name: Package Ubuntu tar.gz
         run: |
@@ -308,19 +225,6 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Bundle built-in Kokoro TTS + Sherpa-ONNX KWS & Streaming ASR models
-        run: |
-          curl -fSL -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-          tar -xjf /tmp/kokoro.tar.bz2 -C /tmp
-          mkdir -p assets/kokoro assets/sherpa_kws assets/sherpa_asr
-          cp /tmp/kokoro-int8-multi-lang-v1_0/model.int8.onnx /tmp/kokoro-int8-multi-lang-v1_0/voices.bin /tmp/kokoro-int8-multi-lang-v1_0/tokens.txt /tmp/kokoro-int8-multi-lang-v1_0/lexicon-us-en.txt assets/kokoro/
-          curl -fSL -o /tmp/kws.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
-          tar -xjf /tmp/kws.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/*.int8.onnx /tmp/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt assets/sherpa_kws/
-          curl -fSL -o /tmp/asr.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-          tar -xjf /tmp/asr.tar.bz2 -C /tmp
-          cp /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/*.int8.onnx /tmp/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/tokens.txt assets/sherpa_asr/
-          ls -lh assets/kokoro/ assets/sherpa_kws/ assets/sherpa_asr/
       - name: Build macOS release
         run: flutter build macos --release $DART_DEFINES
       - name: Package macOS ZIP
