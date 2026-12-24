@@ -445,7 +445,7 @@ class KoshiraOverlayService : Service() {
             val recent = stats?.maxByOrNull { it.lastTimeUsed } ?: return
             val pkg = recent.packageName ?: return
             if (pkg == packageName ||
-                KoshiraDetoxAccessibilityService.isSystemEssentialPackage(pkg)
+                KoshiraDetoxAccessibilityService.isSystemEssentialPackage(pkg, packageName)
             ) {
                 return
             }
