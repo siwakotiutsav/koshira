@@ -11,6 +11,7 @@ enum ProductivityCommandIntent {
   prioritizeTask,
   queryOverdueTasks,
   queryNextTask,
+  queryTasksToday,
   // Calendar
   createCalendarEvent,
   moveCalendarEvent,
@@ -33,6 +34,7 @@ enum ProductivityCommandIntent {
   manageReminders,
   // Focus & Detox Hard Lock
   createFocusSession,
+  stopFocusSession,
   suggestDeepWorkBlocks,
   protectFocusTime,
   startDetoxHardLock,
@@ -282,6 +284,14 @@ class ProductivityCommandParser {
       );
     }
     if (RegExp(
+      r'\b(stop|end|cancel|finish)\s+(my\s+)?(focus|pomodoro|research)\s*(mode|session|timer|block)?\b',
+    ).hasMatch(lower)) {
+      return ParsedProductivityCommand(
+        intent: ProductivityCommandIntent.stopFocusSession,
+        rawText: raw,
+      );
+    }
+    if (RegExp(
       r'\b(start|create|schedule|generate|enable|turn\s+on)\s+(a\s+)?(focus|pomodoro|research)\s*(mode|session|timer|block)?\b',
     ).hasMatch(lower)) {
       return ParsedProductivityCommand(
@@ -291,7 +301,15 @@ class ProductivityCommandParser {
       );
     }
 
-    // 3. Queries: Next Task, Overdue tasks & Calendar
+    // 3. Queries: Today's Tasks, Next Task, Overdue tasks & Calendar
+    if (RegExp(
+      r"\b(what\s+are|show|list|read)\s+(my\s+)?(tasks|todos|to-dos)(\s+today|\s+for\s+today)?\b",
+    ).hasMatch(lower)) {
+      return ParsedProductivityCommand(
+        intent: ProductivityCommandIntent.queryTasksToday,
+        rawText: raw,
+      );
+    }
     if (RegExp(r"\bwhat('s|\s+is)\s+(my\s+)?next\s+(task|todo|to-do)\b|\bnext\s+task\b")
         .hasMatch(lower)) {
       return ParsedProductivityCommand(

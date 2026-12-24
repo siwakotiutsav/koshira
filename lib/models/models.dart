@@ -328,6 +328,8 @@ class CalendarEvent {
   final bool isAllDay;
   final TaskSource source;
   final bool isCompleted;
+  final bool isReadOnly;
+  final String? feedUrl;
 
   const CalendarEvent({
     required this.id,
@@ -339,7 +341,11 @@ class CalendarEvent {
     this.isAllDay = false,
     required this.source,
     this.isCompleted = false,
+    this.isReadOnly = false,
+    this.feedUrl,
   });
+
+  bool get isKoshiraOwned => source == TaskSource.local && !isReadOnly;
 
   CalendarEvent copyWith({
     String? id,
@@ -351,6 +357,8 @@ class CalendarEvent {
     bool? isAllDay,
     TaskSource? source,
     bool? isCompleted,
+    bool? isReadOnly,
+    String? feedUrl,
   }) {
     return CalendarEvent(
       id: id ?? this.id,
@@ -362,6 +370,8 @@ class CalendarEvent {
       isAllDay: isAllDay ?? this.isAllDay,
       source: source ?? this.source,
       isCompleted: isCompleted ?? this.isCompleted,
+      isReadOnly: isReadOnly ?? this.isReadOnly,
+      feedUrl: feedUrl ?? this.feedUrl,
     );
   }
 
@@ -375,6 +385,8 @@ class CalendarEvent {
         'isAllDay': isAllDay,
         'source': source.name,
         'isCompleted': isCompleted,
+        'isReadOnly': isReadOnly,
+        'feedUrl': feedUrl,
       };
 
   factory CalendarEvent.fromJson(Map<String, dynamic> json) => CalendarEvent(
@@ -390,6 +402,8 @@ class CalendarEvent {
           orElse: () => TaskSource.local,
         ),
         isCompleted: json['isCompleted'] as bool? ?? false,
+        isReadOnly: json['isReadOnly'] as bool? ?? false,
+        feedUrl: json['feedUrl'] as String?,
       );
 }
 
@@ -635,11 +649,11 @@ class MorningBriefingConfig {
     this.daysOfOperation = const [1, 2, 3, 4, 5],
     this.includeWeather = true,
     this.includeWeatherTip = true,
-    this.includeCalendar = true,
+    this.includeCalendar = false,
     this.includeTodos = true,
-    this.includePriorityReminders = true,
-    this.includeHabitReminders = true,
-    this.includeFocusSuggestions = true,
+    this.includePriorityReminders = false,
+    this.includeHabitReminders = false,
+    this.includeFocusSuggestions = false,
   });
 
   static String _fmt(int h, int m) {

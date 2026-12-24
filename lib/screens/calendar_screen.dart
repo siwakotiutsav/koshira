@@ -684,6 +684,48 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                           source: evt.source,
                                           compact: true,
                                         ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: evt.isReadOnly
+                                                ? Colors.blueGrey
+                                                    .withValues(alpha: 0.16)
+                                                : aura.primaryAccent
+                                                    .withValues(alpha: 0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                evt.isReadOnly
+                                                    ? Icons.lock_outline_rounded
+                                                    : Icons.edit_outlined,
+                                                size: 11,
+                                                color: evt.isReadOnly
+                                                    ? Colors.blueGrey
+                                                    : aura.primaryAccent,
+                                              ),
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                evt.isReadOnly
+                                                    ? 'Read-Only .ics'
+                                                    : 'Koshira Event',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: evt.isReadOnly
+                                                      ? Colors.blueGrey
+                                                      : aura.primaryAccent,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                         if (evt.location.isNotEmpty)
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
@@ -715,9 +757,18 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   ],
                                 ),
                               ),
+                              if (!evt.isReadOnly)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: 'Delete Koshira event',
+                                  icon: const Icon(Icons.delete_outline_rounded,
+                                      size: 19),
+                                  onPressed: () =>
+                                      provider.deleteCalendarEvent(evt.id),
+                                ),
                               IconButton(
                                 visualDensity: VisualDensity.compact,
-                                tooltip: 'Copy into To-Do List',
+                                tooltip: 'Copy into Koshira Tasks',
                                 icon: const Icon(Icons.playlist_add_rounded),
                                 color: aura.primaryAccent,
                                 onPressed: () async {
@@ -726,7 +777,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
                                         content: Text(
-                                          'Added to "From Outlook & Google" To-Dos',
+                                          'Copied into Koshira Tasks',
                                         ),
                                       ),
                                     );

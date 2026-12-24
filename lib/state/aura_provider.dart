@@ -22,6 +22,7 @@ import '../services/secure_key_storage.dart';
 import '../services/storage_service.dart';
 import '../services/update_service.dart';
 import '../services/weather_service.dart';
+import '../services/whisper_stt_service.dart';
 import '../theme/aura_theme.dart';
 
 enum FocusPhase { focus, shortBreak, longBreak }
@@ -30,6 +31,7 @@ class AuraProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
   final SecureKeyStorage _secureKeys = SecureKeyStorage();
   final KoshiraVoiceService voiceService = KoshiraVoiceService();
+  final WhisperSttService whisperService = WhisperSttService();
   final Uuid _uuid = const Uuid();
   bool _isHydrating = true;
   bool _isAppBackgrounded = false;
@@ -68,8 +70,11 @@ class AuraProvider extends ChangeNotifier {
   OAuthIntegrationState _oauth = const OAuthIntegrationState();
 
   bool _isSyncingCalendar = false;
-  String _syncStatusMessage = 'Ready · Connect Google or Outlook Calendar';
+  String _syncStatusMessage = 'Ready · Paste private .ics URL or connect Calendar';
   bool _isLoadingWeather = false;
+  IcsFeedConfig _icsFeedConfig = const IcsFeedConfig();
+  Timer? _icsRefreshTimer;
+  VoiceCalibrationProfile _voiceCalibration = const VoiceCalibrationProfile();
 
   // User Profile & Multi-Device Google Drive Cloud Sync
   UserProfile _userProfile = const UserProfile();
@@ -153,6 +158,13 @@ class AuraProvider extends ChangeNotifier {
   bool get isSyncingCalendar => _isSyncingCalendar;
   String get syncStatusMessage => _syncStatusMessage;
   bool get isLoadingWeather => _isLoadingWeather;
+  IcsFeedConfig get icsFeedConfig => _icsFeedConfig;
+  VoiceCalibrationProfile get voiceCalibration => _voiceCalibration;
+  WhisperReadinessState get whisperReadiness => whisperService.readiness;
+  double get whisperDownloadProgress => whisperService.downloadProgress;
+  String get whisperStatusDetail => whisperService.statusDetail;
+  String get whisperBackendLabel => whisperService.activeBackendLabel;
+  bool get isWhisperDownloaded => whisperService.isDownloaded;
   AlarmModel? get ringingAlarm => _ringingAlarm;
 
   UserProfile get userProfile => _userProfile;
@@ -333,82 +345,13 @@ class AuraProvider extends ChangeNotifier {
     return null;
   }
 
-  static const List<WizardTemplate> wizardTemplates = [
-    WizardTemplate(
-      id: 'wiz_project',
-      name: 'Project Kickoff',
-      subtitle: 'Break a big goal into milestone steps',
-      iconName: 'rocket',
-      defaultListId: 'work',
-      defaultPriority: TaskPriority.high,
-      suggestedSteps: [
-        'Define clear outcome & success criteria',
-        'Gather reference docs and stakeholders',
-        'Draft first milestone & timeline',
-        'Schedule review block on calendar',
-        'Complete final polish & ship',
-      ],
-    ),
-    WizardTemplate(
-      id: 'wiz_morning',
-      name: 'Morning Power Routine',
-      subtitle: 'Structured daily start synced with your alarm',
-      iconName: 'sunny',
-      defaultListId: 'health',
-      defaultPriority: TaskPriority.medium,
-      defaultRecurrence: RecurrenceRule.daily,
-      suggestedSteps: [
-        'Drink a full glass of water',
-        '10-minute stretch or walk',
-        'Review Koshira morning briefing',
-        'Pick top 3 priorities for My Day',
-      ],
-    ),
-    WizardTemplate(
-      id: 'wiz_study',
-      name: 'Deep Study Sprint',
-      subtitle: 'Focused exam or skill-building checklist',
-      iconName: 'school',
-      defaultListId: 'personal',
-      defaultPriority: TaskPriority.high,
-      suggestedSteps: [
-        'Outline key chapters or topics',
-        'Run two 25-minute Pomodoro study blocks',
-        'Summarize notes in own words',
-        'Test recall with practice questions',
-      ],
-    ),
-    WizardTemplate(
-      id: 'wiz_trip',
-      name: 'Travel & Packing Wizard',
-      subtitle: 'Never forget essentials before departure',
-      iconName: 'flight',
-      defaultListId: 'personal',
-      defaultPriority: TaskPriority.medium,
-      suggestedSteps: [
-        'Check destination weather forecast',
-        'Pack clothes, chargers & toiletries',
-        'Confirm flights, hotel & calendar invites',
-        'Download offline maps & boarding passes',
-      ],
-    ),
-    WizardTemplate(
-      id: 'wiz_custom',
-      name: 'Blank Custom Wizard',
-      subtitle: 'Build your own multi-step plan from scratch',
-      iconName: 'sparkles',
-      defaultListId: 'personal',
-      defaultPriority: TaskPriority.medium,
-      suggestedSteps: [
-        'Step 1: Prepare materials',
-        'Step 2: Core execution',
-        'Step 3: Review and wrap up',
-      ],
-    ),
-  ];
+  /// Zero preloaded or hardcoded wizard task/subtask templates — new users
+  /// always start with a completely clean workspace.
+  static const List<WizardTemplate> wizardTemplates = [];
 
   AuraProvider() {
     voiceService.onStateChanged = notifyListeners;
+    whisperService.onStateChanged = notifyListeners;
     OsOverlayBridge.setOnWindowMinimizedChanged(_handleOsBackgroundChanged);
     OsOverlayBridge.setOnQuickAddCallbacks(
       onSubmitted: (raw) => unawaited(_handleGlobalQuickAdd(raw)),
@@ -515,6 +458,10 @@ class AuraProvider extends ChangeNotifier {
 
     if (fetchLiveWeather) {
       unawaited(refreshWeather());
+      if (_icsFeedConfig.hasAnyFeed) {
+        unawaited(syncIcsFeedsNow());
+      }
+      _startIcsPeriodicRefresh();
       if (UpdateService.shouldAutoCheck(_updatePrefs)) {
         unawaited(checkForAppUpdates());
       }
@@ -524,14 +471,51 @@ class AuraProvider extends ChangeNotifier {
       unawaited(syncCloudNow(silent: true));
     }
 
-    // Preload & warm up on-demand Kokoro Studio Voice in its persistent isolate
-    // when installed & selected so playback is instant with zero cold-start delay.
+    // Preload & warm up on-demand Kokoro Studio Voice & check Offline Whisper
     unawaited(_syncKokoroPreload());
+    unawaited(whisperService.checkInstalled());
     unawaited(_replayPendingWidgetActions());
     unawaited(syncHomeWidgets());
     if (_voicePrefs.wakeWordEnabled) {
       unawaited(DeviceBridge.startWakeWordService(_voicePrefs.wakePhrase));
     }
+  }
+
+  void _startIcsPeriodicRefresh() {
+    _icsRefreshTimer?.cancel();
+    _icsRefreshTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (_icsFeedConfig.hasAnyFeed && !_isAppBackgrounded) {
+        unawaited(syncIcsFeedsNow());
+      }
+    });
+  }
+
+  Future<bool> downloadWhisperModel() async {
+    final ok = await whisperService.downloadModel();
+    if (ok) {
+      unawaited(whisperService.preload());
+    }
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> deleteWhisperModel() async {
+    await whisperService.deleteModel();
+    notifyListeners();
+  }
+
+  Future<void> saveVoiceCalibration(VoiceCalibrationProfile profile) async {
+    _voiceCalibration = profile;
+    notifyListeners();
+    await _storage.saveVoiceCalibration(_voiceCalibration.toJson());
+  }
+
+  Future<void> resetVoiceCalibration() async {
+    _voiceCalibration = VoiceCalibrationProfile(
+      wakePhrase: _voicePrefs.wakePhrase,
+    );
+    notifyListeners();
+    await _storage.saveVoiceCalibration(_voiceCalibration.toJson());
   }
 
   Future<void> _syncKokoroPreload() async {
@@ -744,6 +728,16 @@ class AuraProvider extends ChangeNotifier {
     final savedVoice = await _storage.loadKoshiraVoice();
     if (savedVoice != null) {
       _voicePrefs = KoshiraVoiceSettings.fromJson(savedVoice);
+    }
+
+    final savedIcs = await _storage.loadIcsFeedConfig();
+    if (savedIcs != null) {
+      _icsFeedConfig = IcsFeedConfig.fromJson(savedIcs);
+    }
+
+    final savedCal = await _storage.loadVoiceCalibration();
+    if (savedCal != null) {
+      _voiceCalibration = VoiceCalibrationProfile.fromJson(savedCal);
     }
 
     final savedResearch = await _storage.loadResearchMode();
@@ -1232,31 +1226,142 @@ class AuraProvider extends ChangeNotifier {
     await _persistTodos();
   }
 
+  Future<void> updateIcsFeeds({
+    String? googleIcsUrl,
+    String? outlookIcsUrl,
+  }) async {
+    _icsFeedConfig = _icsFeedConfig.copyWith(
+      googleIcsUrl: googleIcsUrl != null
+          ? IcsImportService.normalizeFeedUrl(googleIcsUrl)
+          : _icsFeedConfig.googleIcsUrl,
+      outlookIcsUrl: outlookIcsUrl != null
+          ? IcsImportService.normalizeFeedUrl(outlookIcsUrl)
+          : _icsFeedConfig.outlookIcsUrl,
+    );
+    notifyListeners();
+    await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
+  }
+
+  /// Zero-login private `.ics` feed sync for Google Calendar & Outlook.
+  /// Imported `.ics` events are cached locally as read-only items while
+  /// Koshira-owned local events stay 100% intact and editable.
+  Future<int> syncIcsFeedsNow() async {
+    if (!_icsFeedConfig.hasAnyFeed) {
+      _icsFeedConfig = _icsFeedConfig.copyWith(
+        lastStatus: 'No .ics URLs configured yet',
+        cachedEventCount: _events.where((e) => e.isReadOnly).length,
+      );
+      notifyListeners();
+      await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
+      return 0;
+    }
+
+    _isSyncingCalendar = true;
+    notifyListeners();
+    try {
+      final fetched = <CalendarEvent>[];
+      final notes = <String>[];
+
+      if (_icsFeedConfig.googleIcsUrl.trim().isNotEmpty) {
+        final gRes = await IcsImportService.fetchFeedFromUrl(
+          _icsFeedConfig.googleIcsUrl,
+          source: TaskSource.google,
+        );
+        if (gRes.ok) {
+          fetched.addAll(gRes.events);
+          notes.add('Google .ics: ${gRes.events.length}');
+        } else {
+          notes.add('Google .ics error: ${gRes.message}');
+        }
+      }
+
+      if (_icsFeedConfig.outlookIcsUrl.trim().isNotEmpty) {
+        final oRes = await IcsImportService.fetchFeedFromUrl(
+          _icsFeedConfig.outlookIcsUrl,
+          source: TaskSource.outlook,
+        );
+        if (oRes.ok) {
+          fetched.addAll(oRes.events);
+          notes.add('Outlook .ics: ${oRes.events.length}');
+        } else {
+          notes.add('Outlook .ics error: ${oRes.message}');
+        }
+      }
+
+      // Preserve ALL Koshira-owned local events & non-URL events; replace only
+      // cached read-only URL feed events cleanly without duplicates.
+      final preserved = _events
+          .where((e) => !e.isReadOnly || (e.feedUrl ?? '').isEmpty)
+          .toList();
+      final byId = <String, CalendarEvent>{
+        for (final e in preserved) e.id: e,
+        for (final e in fetched) e.id: e,
+      };
+      _events = byId.values.toList()
+        ..sort((a, b) => a.startTime.compareTo(b.startTime));
+
+      final statusText = notes.isEmpty
+          ? 'Synced ${fetched.length} read-only .ics events'
+          : notes.join(' · ');
+      _icsFeedConfig = _icsFeedConfig.copyWith(
+        lastFetchedAt: DateTime.now(),
+        lastStatus: statusText,
+        cachedEventCount: fetched.length,
+      );
+      _syncStatusMessage = statusText;
+      await _persistEvents();
+      await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
+      unawaited(syncHomeWidgets());
+      return fetched.length;
+    } finally {
+      _isSyncingCalendar = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> syncCalendars() async {
     _isSyncingCalendar = true;
     notifyListeners();
     try {
-      final result = await CalendarSyncService.syncAll(_oauth);
-      final localEvents =
-          _events.where((e) => e.source == TaskSource.local).toList();
-      _events = [...localEvents, ...result.events];
-
-      // Merge synced calendar tasks without overwriting user-completed states
-      for (final incoming in result.scheduledTodos) {
-        final existingIdx = _todos.indexWhere(
-          (t) => t.id == incoming.id ||
-              (incoming.externalId != null && t.externalId == incoming.externalId),
-        );
-        if (existingIdx == -1) {
-          _todos.add(incoming);
-        }
+      int icsCount = 0;
+      if (_icsFeedConfig.hasAnyFeed) {
+        icsCount = await syncIcsFeedsNow();
       }
+      if (_oauth.googleConnected || _oauth.outlookConnected) {
+        final result = await CalendarSyncService.syncAll(_oauth);
+        final kept = _events
+            .where((e) =>
+                e.source == TaskSource.local || (e.feedUrl ?? '').isNotEmpty)
+            .toList();
+        final byId = <String, CalendarEvent>{
+          for (final e in kept) e.id: e,
+          for (final e in result.events) e.id: e,
+        };
+        _events = byId.values.toList()
+          ..sort((a, b) => a.startTime.compareTo(b.startTime));
 
-      _oauth = _oauth.copyWith(lastSyncedAt: DateTime.now());
-      _syncStatusMessage = result.message;
-      await _persistEvents();
-      await _persistTodos();
-      await _storage.saveOAuth(_oauth.toJson());
+        for (final incoming in result.scheduledTodos) {
+          final existingIdx = _todos.indexWhere(
+            (t) => t.id == incoming.id ||
+                (incoming.externalId != null && t.externalId == incoming.externalId),
+          );
+          if (existingIdx == -1) {
+            _todos.add(incoming);
+          }
+        }
+
+        _oauth = _oauth.copyWith(lastSyncedAt: DateTime.now());
+        _syncStatusMessage = icsCount > 0
+            ? '${result.message} · $icsCount .ics events'
+            : result.message;
+        await _persistEvents();
+        await _persistTodos();
+        await _storage.saveOAuth(_oauth.toJson());
+      } else if (!_icsFeedConfig.hasAnyFeed) {
+        _syncStatusMessage =
+            'Paste a private Google or Outlook .ics URL in Settings → Calendar Sync (zero login).';
+      }
+      unawaited(syncHomeWidgets());
     } finally {
       _isSyncingCalendar = false;
       notifyListeners();
@@ -2310,6 +2415,7 @@ class AuraProvider extends ChangeNotifier {
     final idx = _events.indexWhere((e) => e.id == eventId);
     if (idx == -1) return;
     final evt = _events[idx];
+    if (evt.isReadOnly) return; // Read-only .ics events stay immutable locally
     final duration = evt.endTime.difference(evt.startTime);
     _events[idx] = evt.copyWith(
       startTime: newStart,
@@ -2321,7 +2427,10 @@ class AuraProvider extends ChangeNotifier {
   }
 
   Future<void> deleteCalendarEvent(String eventId) async {
-    _events.removeWhere((e) => e.id == eventId);
+    final idx = _events.indexWhere((e) => e.id == eventId);
+    if (idx == -1) return;
+    if (_events[idx].isReadOnly) return; // Read-only .ics events stay protected
+    _events.removeAt(idx);
     _refreshSmartReminders();
     notifyListeners();
     await _persistEvents();
@@ -2462,6 +2571,17 @@ class AuraProvider extends ChangeNotifier {
               ? ' (due ${DateFormat('EEE, MMM d h:mm a').format(next.dueDate!)})'
               : '';
           summary = 'Your next task is "${next.title}"$due.';
+        }
+
+      case ProductivityCommandIntent.queryTasksToday:
+        category = 'Tasks';
+        final openToday = myDayTodos.where((t) => !t.isCompleted).toList();
+        if (openToday.isEmpty) {
+          summary = 'You have no pending tasks scheduled for today.';
+        } else {
+          final items = openToday.take(5).map((t) => '• ${t.title}').join('\n');
+          summary =
+              'You have ${openToday.length} ${openToday.length == 1 ? 'task' : 'tasks'} today:\n$items';
         }
 
       case ProductivityCommandIntent.startDetoxHardLock:
@@ -2711,6 +2831,15 @@ class AuraProvider extends ChangeNotifier {
         );
         summary =
             'Started a ${rec.minutes}-minute ${rec.mode.label} for "${rec.taskTitle}" with notifications suppressed.';
+
+      case ProductivityCommandIntent.stopFocusSession:
+        category = 'Focus';
+        if (_isFocusRunning || focusActualElapsedSeconds > 0) {
+          await completeCurrentFocusBlock();
+          summary = 'Stopped the active Focus / Research session and saved actual elapsed time.';
+        } else {
+          summary = 'No Focus or Research session is currently running.';
+        }
 
       case ProductivityCommandIntent.suggestDeepWorkBlocks:
         category = 'Focus';
@@ -4577,6 +4706,8 @@ class AuraProvider extends ChangeNotifier {
     snapshot['detoxMode'] = _detoxMode.toJson();
     snapshot['voicePrefs'] = _voicePrefs.toJson();
     snapshot['quietHours'] = _quietHours.toJson();
+    snapshot['icsFeedConfig'] = _icsFeedConfig.toJson();
+    snapshot['voiceCalibration'] = _voiceCalibration.toJson();
     return const JsonEncoder.withIndent('  ').convert(snapshot);
   }
 
@@ -4632,6 +4763,18 @@ class AuraProvider extends ChangeNotifier {
         );
         await _storage.saveQuietHours(_quietHours.toJson());
       }
+      if (decoded['icsFeedConfig'] is Map<String, dynamic>) {
+        _icsFeedConfig = IcsFeedConfig.fromJson(
+          decoded['icsFeedConfig'] as Map<String, dynamic>,
+        );
+        await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
+      }
+      if (decoded['voiceCalibration'] is Map<String, dynamic>) {
+        _voiceCalibration = VoiceCalibrationProfile.fromJson(
+          decoded['voiceCalibration'] as Map<String, dynamic>,
+        );
+        await _storage.saveVoiceCalibration(_voiceCalibration.toJson());
+      }
 
       unawaited(syncHomeWidgets());
       notifyListeners();
@@ -4661,6 +4804,7 @@ class AuraProvider extends ChangeNotifier {
     _focusTimer?.cancel();
     _detoxTimer?.cancel();
     _cloudSyncDebounce?.cancel();
+    _icsRefreshTimer?.cancel();
     OsOverlayBridge.setOnWindowMinimizedChanged(null);
     OsOverlayBridge.setOnQuickAddCallbacks(
       onSubmitted: null,
@@ -4669,7 +4813,9 @@ class AuraProvider extends ChangeNotifier {
     DeviceBridge.setOnWakeWordUtterance(null);
     unawaited(OsOverlayBridge.hideFloatingTimer());
     voiceService.onStateChanged = null;
+    whisperService.onStateChanged = null;
     unawaited(voiceService.dispose());
+    unawaited(whisperService.dispose());
     super.dispose();
   }
 }

@@ -18,6 +18,7 @@ class KokoroSynthesisResult {
   final double durationSec;
   final int sampleRate;
   final bool fromCache;
+  final int? epoch;
   final String? error;
 
   const KokoroSynthesisResult({
@@ -27,6 +28,7 @@ class KokoroSynthesisResult {
     this.durationSec = 0,
     this.sampleRate = 24000,
     this.fromCache = false,
+    this.epoch,
     this.error,
   });
 }
@@ -778,20 +780,43 @@ class KokoroTtsService {
   /// Synthesizes [text] into a 24 kHz WAV file using ONLY Kokoro (`af_heart`
   /// or `am_michael`). Checks the in-memory/disk LRU WAV cache first for <10ms
   /// instant responses on common cues and repeated utterances.
+  /// Respects optional monotonic [epoch] and [isCancelled] check so stopped
+  /// utterances never leak into playback.
   Future<KokoroSynthesisResult> synthesizeToWav({
     required String text,
     required KoshiraVoiceType voiceType,
     double speed = 1.0,
+    int? epoch,
+    bool Function()? isCancelled,
   }) async {
+    if (isCancelled?.call() == true) {
+      return KokoroSynthesisResult(
+        success: false,
+        epoch: epoch,
+        error: 'Cancelled',
+      );
+    }
+
     final override = testSynthOverride;
     if (override != null) {
-      return override(text, voiceType, speed);
+      final res = await override(text, voiceType, speed);
+      return KokoroSynthesisResult(
+        success: res.success,
+        wavPath: res.wavPath,
+        synthesisMs: res.synthesisMs,
+        durationSec: res.durationSec,
+        sampleRate: res.sampleRate,
+        fromCache: res.fromCache,
+        epoch: res.epoch ?? epoch,
+        error: res.error,
+      );
     }
 
     final clean = text.trim();
     if (clean.isEmpty) {
-      return const KokoroSynthesisResult(
+      return KokoroSynthesisResult(
         success: false,
+        epoch: epoch,
         error: 'Nothing to speak',
       );
     }
@@ -809,15 +834,24 @@ class KokoroTtsService {
         wavPath: cachedPath,
         synthesisMs: 1,
         fromCache: true,
+        epoch: epoch,
       );
     }
 
     // 2. Ensure Kokoro is downloaded & warm
     if (!_isEngineLoaded) {
       final ok = await preload(voiceType: voiceType, warmCommonCues: false);
+      if (isCancelled?.call() == true) {
+        return KokoroSynthesisResult(
+          success: false,
+          epoch: epoch,
+          error: 'Cancelled',
+        );
+      }
       if (!ok) {
         return KokoroSynthesisResult(
           success: false,
+          epoch: epoch,
           error: !_isDownloaded
               ? 'Kokoro Studio Voice is not downloaded yet. Download it in Settings → Voice.'
               : _statusDetail,
@@ -826,6 +860,13 @@ class KokoroTtsService {
     }
 
     await _resolveModelDir();
+    if (isCancelled?.call() == true) {
+      return KokoroSynthesisResult(
+        success: false,
+        epoch: epoch,
+        error: 'Cancelled',
+      );
+    }
     final sep = Platform.pathSeparator;
     final outPath = '$_wavCacheDirPath$sep$key.wav';
 
@@ -837,6 +878,7 @@ class KokoroTtsService {
         wavPath: outPath,
         synthesisMs: 2,
         fromCache: true,
+        epoch: epoch,
       );
     }
 
@@ -848,6 +890,14 @@ class KokoroTtsService {
       'outPath': outPath,
     });
 
+    if (isCancelled?.call() == true) {
+      return KokoroSynthesisResult(
+        success: false,
+        epoch: epoch,
+        error: 'Cancelled',
+      );
+    }
+
     if (resp['ok'] == true && resp['wavPath'] != null) {
       final path = resp['wavPath'] as String;
       _putLru(key, path);
@@ -858,11 +908,13 @@ class KokoroTtsService {
         sampleRate: (resp['sampleRate'] as num?)?.toInt() ?? 24000,
         durationSec: (resp['durationSec'] as num?)?.toDouble() ?? 0,
         fromCache: false,
+        epoch: epoch,
       );
     }
 
     return KokoroSynthesisResult(
       success: false,
+      epoch: epoch,
       error: (resp['error'] ?? 'Kokoro synthesis failed').toString(),
     );
   }

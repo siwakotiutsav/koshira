@@ -29,9 +29,14 @@ class SpeechRequest {
 class SpeechManager {
   final FlutterTts _deviceTts = FlutterTts();
   final KokoroTtsService kokoro;
+  final Future<void> Function(String wavPath)? audioPlayerOverride;
+  final VoidCallback? audioStopOverride;
 
-  SpeechManager({KokoroTtsService? kokoro})
-      : kokoro = kokoro ?? KokoroTtsService() {
+  SpeechManager({
+    KokoroTtsService? kokoro,
+    this.audioPlayerOverride,
+    this.audioStopOverride,
+  }) : kokoro = kokoro ?? KokoroTtsService() {
     this.kokoro.onStateChanged = () => onStateChanged?.call();
   }
 
@@ -41,7 +46,11 @@ class SpeechManager {
   bool _isSpeaking = false;
   bool _isPaused = false;
   bool _isLifecycleMuted = false;
-  int _generation = 0;
+
+  /// Monotonic cancellation token incremented synchronously on every [stop],
+  /// [cancelAll], or new [play] invocation. Any in-flight isolate synthesis
+  /// or audio playback whose epoch differs from [_speechEpoch] is discarded.
+  int _speechEpoch = 0;
 
   String _activeVoiceLabel = 'OS / Device Voice';
   String _lastUsedEngine = 'OS / Device Voice';
@@ -58,6 +67,7 @@ class SpeechManager {
   bool get isSpeaking => _isSpeaking;
   bool get isPaused => _isPaused;
   bool get isLifecycleMuted => _isLifecycleMuted;
+  int get speechEpoch => _speechEpoch;
   int get queuedCount => _queue.length;
   String get activeVoiceLabel => _activeVoiceLabel;
   String get lastUsedEngine => _lastUsedEngine;
@@ -329,17 +339,21 @@ class SpeechManager {
   }
 
   Future<void> stop({bool clearQueue = true}) async {
-    _generation++;
+    // Synchronously invalidate all in-flight synthesis & playback before awaiting IO.
+    _speechEpoch++;
     _isPaused = false;
+    _isSpeaking = false;
     if (clearQueue) _queue.clear();
     if (_deviceSpeechCompleter != null && !_deviceSpeechCompleter!.isCompleted) {
       _deviceSpeechCompleter!.complete();
     }
+    audioStopOverride?.call();
+    onStateChanged?.call();
+
     await DeviceBridge.stopWavFile();
     try {
       await _deviceTts.stop();
     } catch (_) {}
-    _isSpeaking = false;
     onStateChanged?.call();
   }
 
@@ -365,7 +379,7 @@ class SpeechManager {
         _lastRequest = req;
         _lastSpokenText = req.text;
         _deviceTtsInvokedOnLastSpeech = false;
-        final myGen = ++_generation;
+        final myEpoch = ++_speechEpoch;
         _lastError = null;
         _isPaused = false;
         _isSpeaking = true;
@@ -373,12 +387,12 @@ class SpeechManager {
 
         if (req.settings.voiceType.isKokoro) {
           // STRICT ZERO FALLBACK: Kokoro ONLY — never calls _speakWithDeviceVoice!
-          await _speakWithKokoroOnly(req, myGen);
+          await _speakWithKokoroOnly(req, myEpoch);
         } else {
-          await _speakWithDeviceVoice(req, myGen);
+          await _speakWithDeviceVoice(req, myEpoch);
         }
 
-        if (_generation == myGen) {
+        if (_speechEpoch == myEpoch) {
           _isSpeaking = false;
           onStateChanged?.call();
         }
@@ -394,7 +408,9 @@ class SpeechManager {
   /// using parallel sentence-level streaming for multi-sentence text (e.g.,
   /// Morning Briefings): plays sentence `i` immediately while sentence `i+1`
   /// synthesizes in parallel. NEVER falls back to `flutter_tts` or OS voice.
-  Future<void> _speakWithKokoroOnly(SpeechRequest req, int myGen) async {
+  /// Strictly enforces [myEpoch] against [_speechEpoch] before every playback
+  /// and prefetch so cancelled in-flight synthesis never leaks audio.
+  Future<void> _speakWithKokoroOnly(SpeechRequest req, int myEpoch) async {
     final voiceType = req.settings.voiceType;
     _activeVoiceLabel = voiceType.label;
     _lastUsedEngine = 'Kokoro Studio (${voiceType.label})';
@@ -404,17 +420,22 @@ class SpeechManager {
     // Map flutter_tts speechRate (0.35..0.65, default 0.48) -> Kokoro speed (~0.8..1.3, default 1.0)
     final kokoroSpeed = (req.settings.speechRate / 0.48).clamp(0.75, 1.35);
     final sentences = KokoroTtsService.splitIntoSentences(req.text);
-    if (sentences.isEmpty) return;
+    if (sentences.isEmpty || _speechEpoch != myEpoch) return;
 
     Future<KokoroSynthesisResult> nextFuture = kokoro.synthesizeToWav(
       text: sentences.first,
       voiceType: voiceType,
       speed: kokoroSpeed,
+      epoch: myEpoch,
+      isCancelled: () => _speechEpoch != myEpoch,
     );
 
     for (int i = 0; i < sentences.length; i++) {
       final res = await nextFuture;
-      if (_generation != myGen) return;
+      if (_speechEpoch != myEpoch ||
+          (res.epoch != null && res.epoch != _speechEpoch)) {
+        return;
+      }
 
       if (!res.success || res.wavPath == null) {
         // NO SILENT FALLBACK: surface clear error so user can download or retry Kokoro
@@ -431,13 +452,17 @@ class SpeechManager {
       }
 
       // Kick off synthesis of sentence i+1 in parallel while sentence i plays!
-      if (i + 1 < sentences.length) {
+      if (i + 1 < sentences.length && _speechEpoch == myEpoch) {
         nextFuture = kokoro.synthesizeToWav(
           text: sentences[i + 1],
           voiceType: voiceType,
           speed: kokoroSpeed,
+          epoch: myEpoch,
+          isCancelled: () => _speechEpoch != myEpoch,
         );
       }
+
+      if (_speechEpoch != myEpoch) return;
 
       final streamNote = sentences.length > 1
           ? ' · Stream ${i + 1}/${sentences.length}'
@@ -446,19 +471,25 @@ class SpeechManager {
           ? 'Kokoro (${kokoro.activeBackendLabel}) · Instant cache (${res.synthesisMs}ms)$streamNote'
           : 'Kokoro (${kokoro.activeBackendLabel}) · ${res.synthesisMs}ms$streamNote';
       onStateChanged?.call();
-      await DeviceBridge.playWavFile(res.wavPath!);
-      if (_generation != myGen) return;
+
+      if (audioPlayerOverride != null) {
+        await audioPlayerOverride!(res.wavPath!);
+      } else {
+        await DeviceBridge.playWavFile(res.wavPath!);
+      }
+      if (_speechEpoch != myEpoch) return;
     }
   }
 
-  Future<void> _speakWithDeviceVoice(SpeechRequest req, int myGen) async {
+  Future<void> _speakWithDeviceVoice(SpeechRequest req, int myEpoch) async {
     _deviceTtsInvokedOnLastSpeech = true;
     _lastUsedEngine = 'OS / Device Voice';
     await _ensureDeviceTtsInitialized();
-    if (_generation != myGen) return;
+    if (_speechEpoch != myEpoch) return;
 
     try {
       await _deviceTts.stop();
+      if (_speechEpoch != myEpoch) return;
       final choice = req.settings.voiceChoice;
       await _deviceTts.setSpeechRate(req.settings.speechRate.clamp(0.35, 0.65));
       await _deviceTts.setPitch(
@@ -475,10 +506,16 @@ class SpeechManager {
       }
 
       _lastDiagnostic = 'OS / Device Voice: $_activeVoiceLabel';
-      if (_generation != myGen) return;
+      if (_speechEpoch != myEpoch) return;
 
       _deviceSpeechCompleter = Completer<void>();
       final speakResult = await _deviceTts.speak(req.text);
+      if (_speechEpoch != myEpoch) {
+        try {
+          await _deviceTts.stop();
+        } catch (_) {}
+        return;
+      }
       if (speakResult != null && _deviceSpeechCompleter != null) {
         await _deviceSpeechCompleter!.future.timeout(
           Duration(seconds: (req.text.length ~/ 10).clamp(4, 90)),
@@ -488,7 +525,7 @@ class SpeechManager {
     } on MissingPluginException {
       // Safe no-op in headless unit tests
     } catch (e) {
-      if (_generation == myGen) {
+      if (_speechEpoch == myEpoch) {
         _lastError = SpeechErrorState(
           message: 'Device Voice error: $e',
           failedText: req.text,

@@ -1354,3 +1354,141 @@ class FocusSessionRecord {
     );
   }
 }
+
+/// Zero-login private `.ics` (iCal) calendar feed configuration for Google
+/// Calendar & Outlook. Events fetched from these feeds are cached locally and
+/// displayed read-only alongside editable Koshira-owned events.
+class IcsFeedConfig {
+  final String googleIcsUrl;
+  final String outlookIcsUrl;
+  final DateTime? lastFetchedAt;
+  final String lastStatus;
+  final int cachedEventCount;
+
+  const IcsFeedConfig({
+    this.googleIcsUrl = '',
+    this.outlookIcsUrl = '',
+    this.lastFetchedAt,
+    this.lastStatus = 'No private .ics calendar feeds configured yet',
+    this.cachedEventCount = 0,
+  });
+
+  bool get hasAnyFeed =>
+      googleIcsUrl.trim().isNotEmpty || outlookIcsUrl.trim().isNotEmpty;
+
+  IcsFeedConfig copyWith({
+    String? googleIcsUrl,
+    String? outlookIcsUrl,
+    DateTime? lastFetchedAt,
+    String? lastStatus,
+    int? cachedEventCount,
+  }) =>
+      IcsFeedConfig(
+        googleIcsUrl: googleIcsUrl ?? this.googleIcsUrl,
+        outlookIcsUrl: outlookIcsUrl ?? this.outlookIcsUrl,
+        lastFetchedAt: lastFetchedAt ?? this.lastFetchedAt,
+        lastStatus: lastStatus ?? this.lastStatus,
+        cachedEventCount: cachedEventCount ?? this.cachedEventCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'googleIcsUrl': googleIcsUrl,
+        'outlookIcsUrl': outlookIcsUrl,
+        'lastFetchedAt': lastFetchedAt?.toIso8601String(),
+        'lastStatus': lastStatus,
+        'cachedEventCount': cachedEventCount,
+      };
+
+  factory IcsFeedConfig.fromJson(Map<String, dynamic> json) => IcsFeedConfig(
+        googleIcsUrl: json['googleIcsUrl'] as String? ?? '',
+        outlookIcsUrl: json['outlookIcsUrl'] as String? ?? '',
+        lastFetchedAt: json['lastFetchedAt'] != null
+            ? DateTime.tryParse(json['lastFetchedAt'] as String)
+            : null,
+        lastStatus: json['lastStatus'] as String? ??
+            'No private .ics calendar feeds configured yet',
+        cachedEventCount: json['cachedEventCount'] as int? ?? 0,
+      );
+}
+
+/// Lightweight local voice calibration / speaker enrollment profile built
+/// during the 5-prompt "Hey Koshira" training wizard (3 wake phrase samples +
+/// 2 command calibration prompts) so Koshira wakes reliably for the user's
+/// voice and rejects background TV/noise.
+class VoiceCalibrationProfile {
+  final bool calibrated;
+  final String wakePhrase;
+  final int wakeSamplesRecorded;
+  final int commandSamplesRecorded;
+  final double micGainScale;
+  final double noiseFloorRms;
+  final double minTriggerRms;
+  final List<String> enrolledVariants;
+  final DateTime? calibratedAt;
+
+  const VoiceCalibrationProfile({
+    this.calibrated = false,
+    this.wakePhrase = 'Hey Koshira',
+    this.wakeSamplesRecorded = 0,
+    this.commandSamplesRecorded = 0,
+    this.micGainScale = 1.0,
+    this.noiseFloorRms = 0.015,
+    this.minTriggerRms = 0.035,
+    this.enrolledVariants = const [],
+    this.calibratedAt,
+  });
+
+  VoiceCalibrationProfile copyWith({
+    bool? calibrated,
+    String? wakePhrase,
+    int? wakeSamplesRecorded,
+    int? commandSamplesRecorded,
+    double? micGainScale,
+    double? noiseFloorRms,
+    double? minTriggerRms,
+    List<String>? enrolledVariants,
+    DateTime? calibratedAt,
+  }) =>
+      VoiceCalibrationProfile(
+        calibrated: calibrated ?? this.calibrated,
+        wakePhrase: wakePhrase ?? this.wakePhrase,
+        wakeSamplesRecorded: wakeSamplesRecorded ?? this.wakeSamplesRecorded,
+        commandSamplesRecorded:
+            commandSamplesRecorded ?? this.commandSamplesRecorded,
+        micGainScale: micGainScale ?? this.micGainScale,
+        noiseFloorRms: noiseFloorRms ?? this.noiseFloorRms,
+        minTriggerRms: minTriggerRms ?? this.minTriggerRms,
+        enrolledVariants: enrolledVariants ?? this.enrolledVariants,
+        calibratedAt: calibratedAt ?? this.calibratedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'calibrated': calibrated,
+        'wakePhrase': wakePhrase,
+        'wakeSamplesRecorded': wakeSamplesRecorded,
+        'commandSamplesRecorded': commandSamplesRecorded,
+        'micGainScale': micGainScale,
+        'noiseFloorRms': noiseFloorRms,
+        'minTriggerRms': minTriggerRms,
+        'enrolledVariants': enrolledVariants,
+        'calibratedAt': calibratedAt?.toIso8601String(),
+      };
+
+  factory VoiceCalibrationProfile.fromJson(Map<String, dynamic> json) =>
+      VoiceCalibrationProfile(
+        calibrated: json['calibrated'] as bool? ?? false,
+        wakePhrase: json['wakePhrase'] as String? ?? 'Hey Koshira',
+        wakeSamplesRecorded: json['wakeSamplesRecorded'] as int? ?? 0,
+        commandSamplesRecorded: json['commandSamplesRecorded'] as int? ?? 0,
+        micGainScale: (json['micGainScale'] as num?)?.toDouble() ?? 1.0,
+        noiseFloorRms: (json['noiseFloorRms'] as num?)?.toDouble() ?? 0.015,
+        minTriggerRms: (json['minTriggerRms'] as num?)?.toDouble() ?? 0.035,
+        enrolledVariants:
+            (json['enrolledVariants'] as List<dynamic>? ?? const [])
+                .map((e) => e.toString())
+                .toList(),
+        calibratedAt: json['calibratedAt'] != null
+            ? DateTime.tryParse(json['calibratedAt'] as String)
+            : null,
+      );
+}

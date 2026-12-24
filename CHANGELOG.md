@@ -3,32 +3,23 @@
 All notable changes to **Koshira** are documented here.
 
 ## [5.1.0] - 2026-12-24
-### Android Home-Screen Widgets, Kokoro NPU Acceleration & Streaming, Hands-Free "Hey Koshira" Wake Word, Ctrl+Shift+K Quick-Add, Smarter Focus, Briefing 2.0, Fixed Android APK Installer & Battery Guard
-- **Android Home-Screen Widgets (Native Light/Dark Aware):**
-  - **Today's Tasks Widget:** Live top tasks with one-tap checkboxes and a `+` quick-add launch button.
-  - **Calendar Widget:** Compact agenda of today's upcoming Google + Outlook + local events.
-  - **Focus / Research Widget:** Live session countdown with one-tap Start / Pause toggle.
-  - **Hard Lock Detox Widget:** Armed/active status & countdown with one-tap Start Lock respecting unbreakable schedules.
+### Restored 5-Tab Shell, Zero-Login `.ics` Calendar Sync, Clean Wizards, Weather+Tasks Morning Briefing, Offline Whisper & "Hey Koshira" Calibration, Monotonic TTS Stop Fix, Widgets & NPU Kokoro
+- **Clean 5-Tab Navigation Shell Restored:** Strictly 5 focused top-level tabs — **Home**, **Tasks**, **Calendar**, **Focus**, and **Settings**.
+- **Zero-Login Calendar Sync (Private `.ics` URL Import + Koshira-Owned Items):**
+  - Paste private Google Calendar (*Secret address in iCal format*) and/or Outlook (*Publish ICS*) URLs directly in **Settings → Calendar Sync** with zero forced OAuth login.
+  - Periodically fetches, parses, and caches `.ics` events locally with stable non-duplicating IDs; clearly badges imported **Read-Only `.ics`** events vs. editable **Koshira Event** items (and keeps all Koshira-created tasks/subtasks/events strictly Koshira-owned).
+- **Zero Preloaded / Prefilled Wizard Tasks & Subtasks:** Removed all hardcoded preset tasks and subtasks from `TodoWizardScreen` and `AuraProvider.wizardTemplates` so every new user begins with a completely clean workspace.
+- **Morning Briefing — Weather + Tasks Only:** Trimmed both the Home Morning Briefing card and spoken voice script to cover **only today's live weather and today's to-do list/tasks** (zero Focus/Research session suggestions), with Quiet-Hour / Silent-DND suppression and a single synchronized **Speak ↔ Stop** toggle.
+- **Fixed Unstoppable `"Speak"` TTS Bug (`speechEpoch` Cancellation Token):** Added a synchronous monotonic `speechEpoch` cancellation token across `SpeechManager` and `KokoroTtsService` so pressing **Stop**, calling `cancelAll()`, minimizing the app, or starting new speech immediately clears the queue, halts audio playback, and discards any stale in-flight isolate synthesis results.
+- **Personalized `"Hey Koshira"` Voice Calibration + On-Device Offline Whisper STT:**
+  - Added on-demand quantized `int8` **Offline Whisper (`tiny.en`)** via `sherpa_onnx` in a persistent background isolate (`~42 MB` on demand, zero base APK bloat).
+  - Added a guided 5-prompt **Train `"Hey Koshira"` Voice** calibration flow (3× wake phrase normal/softer/faster + 2× sample commands `"add task"` & `"start focus mode"`) to personalize voice energy thresholds and mic gain while rejecting background TV/noise.
+  - Added `"stop focus mode"` and `"what are my tasks today?"` to the local offline intent pipeline alongside add/complete task, start focus/detox, and Morning Briefing readouts.
 - **Kokoro v5.1 — Strict 2 Voices, NPU-First Acceleration & Parallel Sentence Streaming:**
   - Keeps strictly 2 natural voices (`af_heart` Female & `am_michael` Male) with **zero silent fallback** to `flutter_tts`.
   - Automatically prioritizes hardware NPU execution providers (`NNAPI` on Pixel Tensor G5, `QNN` → `NNAPI` on Snapdragon Android, `QNN` → `DirectML` on Windows ARM64 Snapdragon X Elite, `DirectML` on Windows x64, `CoreML` on Apple Neural Engine, multi-threaded `CPU` last resort) and displays active `Backend: ...` diagnostics in **Settings → Voice**.
-  - Runs 1 tiny silent `"hi"` warmup inference on startup to pre-compile NPU graphs, caches common cues for `<10 ms` playback, and streams multi-sentence Morning Briefings in parallel so sentence 1 plays while sentence 2 synthesizes.
-- **Hands-Free Wake Word ("Hey Koshira") & Offline Voice Commands:**
-  - Strictly opt-in 100% on-device wake phrase listener (`"Hey Koshira"` + custom wake phrase) with transparent Android foreground microphone notification, automatic phone-call yield, and Quiet-Hour / silent-mode awareness.
-  - Supports local offline-first commands for adding tasks, marking tasks complete, starting Focus/Research Mode, enabling Hard Lock Detox, querying next task, and reading the Morning Briefing.
-- **Frictionless Capture (Zero-App-Open):**
-  - **Windows Global Hotkey (`Ctrl+Shift+K`):** Opens a native frameless topmost floating Quick-Add popup from anywhere without bringing the main window to the front.
-  - **One-Tap Voice-to-Task Dump:** Built-in mic button inside Quick Add parsing title, due date/time, and priority locally into Tasks.
-- **Smarter Focus & Research Mode:**
-  - **Auto-Link to Hard Lock Detox:** Optional toggle automatically enabling Hard Lock for the exact same duration when starting Research Mode.
-  - **Adaptive Break Suggestions (`5m` / `15m`)** and **1-Tap Session Reflections (`Locked In` / `Okay` / `Distracted`)** saved to history to track Peak Focus Hours.
-- **Morning Briefing 2.0:**
-  - Added 3 actionable chips under the Home Morning Briefing card (`Start Top Task`, `Reschedule Overdue`, `Start Focus`) plus automatic audio suppression when the device is on Silent/DND or outside the configured morning/quiet window.
-- **Fixed Android In-App Updater APK Installation:**
-  - Added `REQUEST_INSTALL_PACKAGES`, `FileProvider` (`@xml/file_paths`) generating valid `content://` URIs with `FLAG_GRANT_READ_URI_PERMISSION`, guided "Install unknown apps" system toggle with automatic `onResume` re-check, ABI-matched APK selection (`arm64-v8a` / universal), byte-size & ZIP header integrity verification, and clear error reporting.
-- **Reliability & Local Snapshot:**
-  - Added **OEM Battery-Kill Guard** in Settings with live exemption check + guided setup for Pixel, Samsung, Xiaomi/HyperOS, and OnePlus.
-  - Upgraded **One-Tap Local Snapshot** JSON backup/restore to cover tasks, Focus/Research reflections, Detox Hard Lock rules, and voice/wake-word preferences.
+- **Android Home-Screen Widgets (Native Light/Dark Aware):** Interactive **Today's Tasks**, **Calendar**, **Focus / Research**, and **Hard Lock Detox** widgets synced automatically with local state.
+- **Frictionless Capture, Smarter Focus, Fixed Android APK Installer, OEM Battery Guard & Local Snapshot:** Windows `Ctrl+Shift+K` native floating Quick-Add popup, Voice-to-Task Dump, Focus Auto-Link to Hard Lock Detox + 5m/15m breaks + 1-tap reflections, `FileProvider` APK installer with ABI matching & ZIP verification, OEM Battery-Kill Guard, and full JSON Local Snapshot (including `.ics` URLs and voice calibration).
 
 ## [5.0.0] - 2026-12-24
 ### Clean 4-Tab Shell, On-Demand Instant 2-Voice Kokoro (Zero Fallback), Hard Lock Mode, Accurate Focus Elapsed Timer & Android Overlay Fix

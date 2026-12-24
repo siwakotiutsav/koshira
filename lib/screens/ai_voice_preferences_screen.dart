@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/whisper_stt_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import 'ai_assistant_screen.dart';
+import 'wake_word_calibration_screen.dart';
 
 /// Clear, concise BYOK setup card for Gemini Productivity AI.
 class GeminiByokGuideCard extends StatelessWidget {
@@ -602,6 +604,105 @@ class VoicePreferencesScreen extends StatelessWidget {
                   ),
                   const Divider(),
                   Text(
+                    'Offline Whisper Speech Recognition (tiny.en int8)',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: aura.primaryAccent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: aura.glassBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.hearing_rounded,
+                              size: 18,
+                              color: aura.primaryAccent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'On-Device Whisper STT (No Google Dictation Needed)',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          provider.whisperStatusDetail,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (provider.whisperReadiness ==
+                            WhisperReadinessState.downloading) ...[
+                          const SizedBox(height: 8),
+                          LinearProgressIndicator(
+                            value: provider.whisperDownloadProgress > 0
+                                ? provider.whisperDownloadProgress
+                                : null,
+                            minHeight: 6,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (!provider.isWhisperDownloaded)
+                              FilledButton.tonalIcon(
+                                onPressed: provider.whisperReadiness ==
+                                        WhisperReadinessState.downloading
+                                    ? null
+                                    : () => provider.downloadWhisperModel(),
+                                icon: const Icon(
+                                  Icons.download_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  provider.whisperReadiness ==
+                                          WhisperReadinessState.downloading
+                                      ? 'Downloading Whisper...'
+                                      : 'Download Offline Whisper (~42 MB)',
+                                ),
+                              )
+                            else ...[
+                              Chip(
+                                avatar: Icon(
+                                  Icons.verified_rounded,
+                                  size: 16,
+                                  color: aura.googleBadge,
+                                ),
+                                label: Text(
+                                  'Installed · ${provider.whisperBackendLabel}',
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: provider.deleteWhisperModel,
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('Remove'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
                     'Hands-Free Wake Word (100% On-Device · Opt-In)',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
@@ -609,12 +710,60 @@ class VoicePreferencesScreen extends StatelessWidget {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     value: vp.wakeWordEnabled,
-                    onChanged: (v) => provider.setWakeWordEnabled(v),
+                    onChanged: (v) async {
+                      if (v && !provider.voiceCalibration.calibrated) {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const WakeWordCalibrationScreen(),
+                          ),
+                        );
+                      } else {
+                        await provider.setWakeWordEnabled(v);
+                      }
+                    },
                     title: Text('Enable "${vp.wakePhrase}" Wake Word'),
                     subtitle: const Text(
-                      'Offline-first local command pipeline (add task, complete task, start focus/detox, next task, briefing). Shows a transparent notification on Android, yields to phone calls & respects Quiet Hours.',
+                      'Offline-first local command pipeline (add task, complete task, start/stop focus, enable detox, today\'s tasks, briefing). Shows a transparent notification on Android, yields to phone calls & respects Quiet Hours.',
                     ),
                   ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Chip(
+                        avatar: Icon(
+                          provider.voiceCalibration.calibrated
+                              ? Icons.verified_user_rounded
+                              : Icons.tune_rounded,
+                          size: 16,
+                          color: provider.voiceCalibration.calibrated
+                              ? aura.googleBadge
+                              : aura.primaryAccent,
+                        ),
+                        label: Text(
+                          provider.voiceCalibration.calibrated
+                              ? 'Voice Calibrated · ${provider.voiceCalibration.wakeSamplesRecorded} wake + ${provider.voiceCalibration.commandSamplesRecorded} cmds'
+                              : 'Not Calibrated Yet',
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('train_hey_koshira_btn'),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const WakeWordCalibrationScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.mic_rounded, size: 18),
+                        label: Text(
+                          provider.voiceCalibration.calibrated
+                              ? 'Retrain "Hey Koshira"'
+                              : 'Train "Hey Koshira" (5 Prompts)',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   TextFormField(
                     key: const ValueKey('wake_phrase_input'),
                     initialValue: vp.wakePhrase,

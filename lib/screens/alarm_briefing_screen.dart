@@ -126,7 +126,7 @@ class _AlarmBriefingScreenState extends State<AlarmBriefingScreen> {
                   value: showBriefing,
                   onChanged: (v) => setState(() => showBriefing = v),
                   title: const Text('Deliver Morning Briefing Notification'),
-                  subtitle: const Text('Weather, meetings, tasks, habits & focus suggestions'),
+                  subtitle: const Text('Live weather and today\'s to-do list only'),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -506,15 +506,7 @@ class _AlarmBriefingScreenState extends State<AlarmBriefingScreen> {
                     onChanged: (v) => provider.updateBriefingConfig(
                       cfg.copyWith(includeWeather: v),
                     ),
-                    title: const Text('Today\'s weather & outfit advice'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: cfg.includeCalendar,
-                    onChanged: (v) => provider.updateBriefingConfig(
-                      cfg.copyWith(includeCalendar: v),
-                    ),
-                    title: const Text('Today\'s meetings (Google & Outlook)'),
+                    title: const Text('Today\'s live weather'),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -522,31 +514,14 @@ class _AlarmBriefingScreenState extends State<AlarmBriefingScreen> {
                     onChanged: (v) => provider.updateBriefingConfig(
                       cfg.copyWith(includeTodos: v),
                     ),
-                    title: const Text('Today\'s tasks & overdue count'),
+                    title: const Text('Today\'s to-do list & tasks'),
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: cfg.includePriorityReminders,
-                    onChanged: (v) => provider.updateBriefingConfig(
-                      cfg.copyWith(includePriorityReminders: v),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Morning Briefing strictly covers live weather and today\'s tasks (no focus suggestions) and skips audio automatically during Quiet Hours or Silent/DND.',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    title: const Text('High-priority reminders'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: cfg.includeHabitReminders,
-                    onChanged: (v) => provider.updateBriefingConfig(
-                      cfg.copyWith(includeHabitReminders: v),
-                    ),
-                    title: const Text('Habit reminders'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: cfg.includeFocusSuggestions,
-                    onChanged: (v) => provider.updateBriefingConfig(
-                      cfg.copyWith(includeFocusSuggestions: v),
-                    ),
-                    title: const Text('Focus session suggestions'),
                   ),
                   const SizedBox(height: 8),
                   Container(

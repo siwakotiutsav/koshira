@@ -1,15 +1,97 @@
-import 'package:uuid/uuid.dart';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
 import '../models/models.dart';
 
-/// Pure-Dart RFC 5545 `.ics` (iCalendar) parser so users can import existing
-/// calendars from Apple Calendar, Google Calendar, Outlook, or university feeds
-/// on Android, iOS, Windows, macOS, and Linux.
+class IcsFeedFetchResult {
+  final bool ok;
+  final List<CalendarEvent> events;
+  final String message;
+
+  const IcsFeedFetchResult({
+    required this.ok,
+    this.events = const [],
+    this.message = '',
+  });
+}
+
+/// Pure-Dart RFC 5545 `.ics` (iCalendar) parser & zero-login private feed
+/// fetcher for Google Calendar (*Secret address in iCal format*) and Outlook
+/// (*Publish ICS*). Imported events are tagged read-only (`isReadOnly: true`)
+/// so Koshira-owned local events remain clearly separated and editable.
 class IcsImportService {
-  static const _uuid = Uuid();
+  static String normalizeFeedUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.toLowerCase().startsWith('webcal://')) {
+      return 'https://${trimmed.substring(9)}';
+    }
+    return trimmed;
+  }
+
+  /// Fetches and parses a private `.ics` feed URL with zero OAuth login.
+  static Future<IcsFeedFetchResult> fetchFeedFromUrl(
+    String rawUrl, {
+    required TaskSource source,
+    http.Client? client,
+  }) async {
+    final normalized = normalizeFeedUrl(rawUrl);
+    if (normalized.isEmpty) {
+      return const IcsFeedFetchResult(ok: true, events: [], message: 'No URL set');
+    }
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || (!uri.isScheme('https') && !uri.isScheme('http'))) {
+      return const IcsFeedFetchResult(
+        ok: false,
+        message: 'Invalid .ics URL — must start with https:// or webcal://',
+      );
+    }
+
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(uri, headers: {'Accept': 'text/calendar, text/plain, */*'})
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        return IcsFeedFetchResult(
+          ok: false,
+          message: 'HTTP ${resp.statusCode} fetching ${source.label} .ics feed',
+        );
+      }
+      final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      if (!body.contains('BEGIN:VCALENDAR')) {
+        return IcsFeedFetchResult(
+          ok: false,
+          message:
+              'The ${source.label} link did not return valid iCalendar (.ics) data.',
+        );
+      }
+      final parsed = parseIcs(
+        body,
+        source: source,
+        isReadOnly: true,
+        feedUrl: normalized,
+      );
+      return IcsFeedFetchResult(
+        ok: true,
+        events: parsed,
+        message: 'Synced ${parsed.length} ${source.label} events (read-only .ics)',
+      );
+    } catch (e) {
+      return IcsFeedFetchResult(
+        ok: false,
+        message: 'Could not fetch ${source.label} .ics feed: $e',
+      );
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
 
   static List<CalendarEvent> parseIcs(
     String icsContent, {
     TaskSource source = TaskSource.local,
+    bool isReadOnly = true,
+    String? feedUrl,
   }) {
     final unfolded = icsContent
         .replaceAll('\r\n ', '')
@@ -20,6 +102,7 @@ class IcsImportService {
 
     final events = <CalendarEvent>[];
     bool inEvent = false;
+    String? uid;
     String? summary;
     String description = '';
     String location = '';
@@ -31,6 +114,7 @@ class IcsImportService {
       final line = rawLine.trim();
       if (line == 'BEGIN:VEVENT') {
         inEvent = true;
+        uid = null;
         summary = null;
         description = '';
         location = '';
@@ -41,9 +125,12 @@ class IcsImportService {
       }
       if (line == 'END:VEVENT') {
         if (inEvent && summary != null && dtStart != null) {
+          final seed = '${source.name}|${uid ?? ''}|$summary|${dtStart.toIso8601String()}';
+          final stableHash =
+              sha256.convert(utf8.encode(seed)).toString().substring(0, 16);
           events.add(
             CalendarEvent(
-              id: 'ics_${_uuid.v4()}',
+              id: 'ics_${source.name}_$stableHash',
               title: summary,
               description: description,
               location: location,
@@ -51,6 +138,8 @@ class IcsImportService {
               endTime: dtEnd ?? dtStart.add(const Duration(hours: 1)),
               isAllDay: allDay,
               source: source,
+              isReadOnly: isReadOnly,
+              feedUrl: feedUrl,
             ),
           );
         }
@@ -62,9 +151,16 @@ class IcsImportService {
       final colonIdx = line.indexOf(':');
       if (colonIdx <= 0) continue;
       final keyPart = line.substring(0, colonIdx).toUpperCase();
-      final val = line.substring(colonIdx + 1).replaceAll(r'\n', '\n').replaceAll(r'\,', ',');
+      final val = line
+          .substring(colonIdx + 1)
+          .replaceAll(r'\n', '\n')
+          .replaceAll(r'\,', ',')
+          .replaceAll(r'\;', ';')
+          .trim();
 
-      if (keyPart == 'SUMMARY' || keyPart.startsWith('SUMMARY;')) {
+      if (keyPart == 'UID' || keyPart.startsWith('UID;')) {
+        uid = val;
+      } else if (keyPart == 'SUMMARY' || keyPart.startsWith('SUMMARY;')) {
         summary = val;
       } else if (keyPart == 'DESCRIPTION' || keyPart.startsWith('DESCRIPTION;')) {
         description = val;

@@ -8,6 +8,7 @@ class KokoroSynthesisResult {
   final double durationSec;
   final int sampleRate;
   final bool fromCache;
+  final int? epoch;
   final String? error;
 
   const KokoroSynthesisResult({
@@ -17,6 +18,7 @@ class KokoroSynthesisResult {
     this.durationSec = 0,
     this.sampleRate = 24000,
     this.fromCache = false,
+    this.epoch,
     this.error,
   });
 }
@@ -101,9 +103,12 @@ class KokoroTtsService {
     required String text,
     required KoshiraVoiceType voiceType,
     double speed = 1.0,
+    int? epoch,
+    bool Function()? isCancelled,
   }) async =>
-      const KokoroSynthesisResult(
+      KokoroSynthesisResult(
         success: false,
+        epoch: epoch,
         error: 'Kokoro Studio Voice requires native Android, iOS, Windows, macOS, or Linux.',
       );
 

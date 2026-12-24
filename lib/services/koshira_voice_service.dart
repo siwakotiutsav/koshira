@@ -16,6 +16,7 @@ class KoshiraVoiceService {
   KokoroTtsService get kokoro => manager.kokoro;
   bool get isSpeaking => manager.isSpeaking;
   bool get isPaused => manager.isPaused;
+  int get speechEpoch => manager.speechEpoch;
   int get queuedCount => manager.queuedCount;
   String get activeVoiceLabel => manager.activeVoiceLabel;
   String get lastUsedEngine => manager.lastUsedEngine;

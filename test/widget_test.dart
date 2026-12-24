@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
 import 'package:auraday/screens/ai_assistant_screen.dart';
 import 'package:auraday/screens/battery_guard_screen.dart';
 import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
+import 'package:auraday/screens/todo_wizard_screen.dart';
+import 'package:auraday/screens/wake_word_calibration_screen.dart';
 import 'package:auraday/services/device_bridge.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
@@ -20,11 +24,13 @@ import 'package:auraday/services/secure_key_storage.dart';
 import 'package:auraday/services/speech_manager.dart';
 import 'package:auraday/services/update_service.dart';
 import 'package:auraday/services/weather_service.dart';
+import 'package:auraday/services/whisper_stt_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:auraday/theme/aura_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -104,8 +110,8 @@ void main() {
     });
   });
 
-  group('Morning Briefing Notification, Weather & ICS Import', () {
-    test('composes structured Morning Briefing with weather, meetings, tasks, habits, focus & overdue counts', () {
+  group('Morning Briefing (Weather + Tasks Only), Weather & Private .ics Import', () {
+    test('composes Morning Briefing covering ONLY live weather and today\'s tasks (zero Focus suggestions)', () {
       final weather = WeatherService.fallbackWeather(city: 'Austin');
       final now = DateTime(2026, 12, 15, 7, 30);
       final events = [
@@ -154,27 +160,45 @@ void main() {
 
       expect(text, contains('Good morning, Utsav.'));
       expect(text, contains('Weather:'));
-      expect(text, contains('Physics meeting at 10:00 AM'));
+      expect(text, contains('Today\'s Tasks:'));
       expect(text, contains('Submit lab grading'));
-      expect(text, contains('Habit Reminders:'));
-      expect(text, contains('Focus Session Suggestion:'));
       expect(text, contains('You have 2 pending tasks and 1 overdue task.'));
+      // Explicitly NO Focus suggestions or habit/meeting clutter in Morning Briefing
+      expect(text, isNot(contains('Focus Session')));
+      expect(text, isNot(contains('Habit Reminders')));
     });
 
-    test('parses RFC 5545 .ics calendar events accurately', () {
+    test('parses private .ics feeds as read-only events with stable IDs and normalizes webcal URLs', () {
+      expect(
+        IcsImportService.normalizeFeedUrl('webcal://calendar.google.com/ical/basic.ics'),
+        'https://calendar.google.com/ical/basic.ics',
+      );
       const sampleIcs = '''BEGIN:VCALENDAR
 BEGIN:VEVENT
+UID:alg-101@uni.edu
 SUMMARY:Algorithms Lecture
 DTSTART:20261215T100000
 DTEND:20261215T113000
 LOCATION:Hall 101
 END:VEVENT
 END:VCALENDAR''';
-      final parsed = IcsImportService.parseIcs(sampleIcs);
-      expect(parsed.length, 1);
-      expect(parsed.first.title, 'Algorithms Lecture');
-      expect(parsed.first.location, 'Hall 101');
-      expect(parsed.first.startTime, DateTime(2026, 12, 15, 10, 0));
+      final parsed1 = IcsImportService.parseIcs(
+        sampleIcs,
+        source: TaskSource.google,
+        feedUrl: 'https://calendar.google.com/ical/basic.ics',
+      );
+      final parsed2 = IcsImportService.parseIcs(
+        sampleIcs,
+        source: TaskSource.google,
+        feedUrl: 'https://calendar.google.com/ical/basic.ics',
+      );
+      expect(parsed1.length, 1);
+      expect(parsed1.first.title, 'Algorithms Lecture');
+      expect(parsed1.first.location, 'Hall 101');
+      expect(parsed1.first.startTime, DateTime(2026, 12, 15, 10, 0));
+      expect(parsed1.first.isReadOnly, isTrue);
+      expect(parsed1.first.isKoshiraOwned, isFalse);
+      expect(parsed1.first.id, parsed2.first.id);
     });
   });
 
@@ -761,8 +785,8 @@ END:VCALENDAR''';
     });
   });
 
-  group('Koshira v5.0.0 End-to-End Widget Tests', () {
-    testWidgets('verifies strictly 4-Tab Shell (Home, Tasks, Focus, Settings), Morning Briefing Play button, Research+Detox Hard Lock UI & On-Demand 2-Voice Kokoro Settings', (
+  group('Koshira v5.1.0 End-to-End 5-Tab Shell Widget Tests', () {
+    testWidgets('verifies strictly 5-Tab Shell (Home, Tasks, Calendar, Focus, Settings), Weather+Tasks Morning Briefing, Research+Detox Hard Lock UI & On-Demand 2-Voice Kokoro Settings', (
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
@@ -774,9 +798,10 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Strictly 4 top-level tabs: Home, Tasks, Focus, Settings (NO AI or Calendar tab!)
+      // Strictly 5 top-level tabs: Home, Tasks, Calendar, Focus, Settings
       expect(find.text('Home'), findsWidgets);
       expect(find.text('Tasks'), findsWidgets);
+      expect(find.text('Calendar'), findsWidgets);
       expect(find.text('Focus'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
       expect(find.text('My Day'), findsNothing);
@@ -785,16 +810,19 @@ END:VCALENDAR''';
       final rail = tester.widgetList<NavigationRail>(find.byType(NavigationRail));
       final bar = tester.widgetList<NavigationBar>(find.byType(NavigationBar));
       if (rail.isNotEmpty) {
-        expect(rail.first.destinations.length, 4);
+        expect(rail.first.destinations.length, 5);
       } else {
-        expect(bar.first.destinations.length, 4);
+        expect(bar.first.destinations.length, 5);
       }
 
-      // Home displays Live Weather + Morning Briefing card with instant Play button
-      expect(find.text('Play Morning Briefing'), findsOneWidget);
+      // Home displays Live Weather + Weather+Tasks Morning Briefing card with Speak ↔ Stop toggle
+      expect(find.byKey(const ValueKey('morning_briefing_speak_toggle')), findsOneWidget);
+      expect(find.text('Speak'), findsOneWidget);
 
-      // Switch to Tasks tab cleanly
+      // Switch to Tasks & Calendar tabs cleanly
       await tester.tap(find.text('Tasks').first);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('Calendar').first);
       await tester.pump(const Duration(milliseconds: 200));
 
       // Focus tab -> Unified Research Mode & Detox Hard Lock Mode side by side
@@ -962,7 +990,15 @@ END:VCALENDAR''';
       expect(detoxCmd.intent, ProductivityCommandIntent.startDetoxHardLock);
       expect(detoxCmd.durationMinutes, 60);
 
-      // 5. Next task & Morning briefing readouts
+      // 5. Today's tasks, Stop Focus, Next task & Morning briefing readouts
+      expect(
+        ProductivityCommandParser.parse('Hey Koshira, stop focus mode').intent,
+        ProductivityCommandIntent.stopFocusSession,
+      );
+      expect(
+        ProductivityCommandParser.parse('Hey Koshira, what are my tasks today?').intent,
+        ProductivityCommandIntent.queryTasksToday,
+      );
       expect(
         ProductivityCommandParser.parse("Hey Koshira, what's my next task?").intent,
         ProductivityCommandIntent.queryNextTask,
@@ -1231,7 +1267,130 @@ END:VCALENDAR''';
       }
     });
 
-    testWidgets('verifies Morning Briefing 2.0 chips, Wake Word & NPU Backend UI, and OEM Battery-Kill Guard screen', (
+    test('TTS speechEpoch monotonic cancellation immediately stops playback and discards stale in-flight Kokoro synthesis', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempDir = await Directory.systemTemp.createTemp('koshira_epoch_test_');
+      try {
+        final fakeWav = File('${tempDir.path}${Platform.pathSeparator}s.wav')
+          ..writeAsBytesSync(List<int>.filled(64, 0));
+
+        final slowCompleter = Completer<KokoroSynthesisResult>();
+        final playedWavs = <String>[];
+        int synthCount = 0;
+
+        final kokoro = KokoroTtsService(
+          baseDirProvider: () async => tempDir.path,
+          testSynthOverride: (text, _, _) {
+            synthCount++;
+            if (synthCount == 1) {
+              // Simulate slow in-flight synthesis still running when Stop is pressed!
+              return slowCompleter.future;
+            }
+            return Future.value(
+              KokoroSynthesisResult(
+                success: true,
+                wavPath: fakeWav.path,
+                synthesisMs: 4,
+              ),
+            );
+          },
+        );
+
+        int stopCalls = 0;
+        final mgr = SpeechManager(
+          kokoro: kokoro,
+          audioPlayerOverride: (wav) async => playedWavs.add(wav),
+          audioStopOverride: () => stopCalls++,
+        );
+
+        final initialEpoch = mgr.speechEpoch;
+        final playFuture = mgr.play(
+          'First long sentence. Second long sentence. Third long sentence.',
+          const KoshiraVoiceSettings(voiceType: KoshiraVoiceType.kokoroFemale),
+        );
+        // Yield microtasks so play() enters synthesis of sentence 1
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(mgr.isSpeaking, isTrue);
+        final activeEpoch = mgr.speechEpoch;
+        expect(activeEpoch, greaterThan(initialEpoch));
+
+        // User taps Stop mid-flight!
+        await mgr.stop();
+        expect(mgr.isSpeaking, isFalse);
+        expect(mgr.speechEpoch, greaterThan(activeEpoch));
+        expect(stopCalls, greaterThanOrEqualTo(1));
+
+        // Now the stale in-flight isolate finishes late -> MUST be discarded!
+        slowCompleter.complete(
+          KokoroSynthesisResult(
+            success: true,
+            wavPath: fakeWav.path,
+            synthesisMs: 120,
+          ),
+        );
+        await playFuture;
+        expect(playedWavs, isEmpty);
+        expect(synthCount, 1);
+      } finally {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Offline Whisper RMS energy, voice calibration matching & read-only .ics delete guard', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      // Whisper RMS energy & voice calibration gating
+      final quietNoise = Int16List.fromList(List.filled(160, 100));
+      final clearSpeech = Int16List.fromList(List.filled(160, 12000));
+      final quietRms = WhisperSttService.computeRmsEnergy(quietNoise);
+      final speechRms = WhisperSttService.computeRmsEnergy(clearSpeech);
+      expect(speechRms, greaterThan(quietRms));
+
+      const calProfile = VoiceCalibrationProfile(
+        calibrated: true,
+        wakePhrase: 'Hey Koshira',
+        wakeSamplesRecorded: 3,
+        commandSamplesRecorded: 2,
+        minTriggerRms: 0.05,
+        enrolledVariants: ['Hey Koshira', 'hey coshira'],
+      );
+      expect(
+        WhisperSttService.matchesCalibratedWakeUtterance(
+          transcript: 'Hey Koshira add task buy milk',
+          profile: calProfile,
+          measuredRms: speechRms,
+        ),
+        isTrue,
+      );
+      expect(
+        WhisperSttService.matchesCalibratedWakeUtterance(
+          transcript: 'Hey Koshira add task buy milk',
+          profile: calProfile,
+          measuredRms: quietRms,
+        ),
+        isFalse,
+      );
+
+      // Zero hardcoded wizard templates
+      expect(AuraProvider.wizardTemplates, isEmpty);
+
+      // Read-only .ics events cannot be deleted; Koshira-owned events can
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      await provider.addCalendarEvent(
+        title: 'Koshira Own Event',
+        startTime: DateTime(2026, 12, 24, 15, 0),
+        endTime: DateTime(2026, 12, 24, 16, 0),
+      );
+      expect(provider.events.length, 1);
+      expect(provider.events.first.isKoshiraOwned, isTrue);
+      await provider.deleteCalendarEvent(provider.events.first.id);
+      expect(provider.events, isEmpty);
+      provider.dispose();
+    });
+
+    testWidgets('verifies zero preloaded wizard tasks, Weather+Tasks Morning Briefing, Zero-Login .ics Settings, Offline Whisper & Calibration UI, and OEM Battery Guard', (
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
@@ -1243,10 +1402,11 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Home: Morning Briefing 2.0 actionable chips + Voice-to-Task Dump mic button
-      expect(find.text('Start Top Task'), findsOneWidget);
+      // Home: Weather + Tasks Morning Briefing (NO Start Focus chip on briefing card!)
+      expect(find.text('Morning Briefing · Weather & Tasks'), findsOneWidget);
+      expect(find.text('View Today\'s Tasks'), findsOneWidget);
       expect(find.text('Reschedule Overdue'), findsOneWidget);
-      expect(find.text('Start Focus'), findsOneWidget);
+      expect(find.text('Start Focus'), findsNothing);
       await tester.scrollUntilVisible(
         find.byTooltip('Voice-to-Task Dump'),
         220,
@@ -1254,8 +1414,26 @@ END:VCALENDAR''';
       );
       expect(find.byTooltip('Voice-to-Task Dump'), findsOneWidget);
 
-      // Settings -> Voice & Speech Settings -> Kokoro NPU Backend label & Wake Word section
+      // Settings -> Zero-Login Private .ics Calendar Sync inputs
       await tester.tap(find.text('Settings').first);
+      await tester.pumpAndSettle();
+      final settingsScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('google_ics_url_field')),
+        260,
+        scrollable: settingsScroll,
+      );
+      expect(find.byKey(const ValueKey('google_ics_url_field')), findsOneWidget);
+      expect(find.byKey(const ValueKey('outlook_ics_url_field')), findsOneWidget);
+      expect(find.byKey(const ValueKey('sync_ics_feeds_btn')), findsOneWidget);
+
+      // Scroll back up to Voice & Speech Settings -> Offline Whisper & "Train Hey Koshira"
+      await tester.scrollUntilVisible(
+        find.text('Voice & Speech Settings'),
+        -260,
+        scrollable: settingsScroll,
+      );
+      await tester.ensureVisible(find.text('Voice & Speech Settings'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Voice & Speech Settings'));
       await tester.pumpAndSettle();
@@ -1267,23 +1445,81 @@ END:VCALENDAR''';
       );
       expect(find.textContaining('Backend:'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Hands-Free Wake Word (100% On-Device · Opt-In)'),
+        find.text('Offline Whisper Speech Recognition (tiny.en int8)'),
         240,
         scrollable: voiceScrollable,
       );
       expect(
-        find.text('Hands-Free Wake Word (100% On-Device · Opt-In)'),
+        find.text('Offline Whisper Speech Recognition (tiny.en int8)'),
         findsOneWidget,
       );
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('train_hey_koshira_btn')),
+        240,
+        scrollable: voiceScrollable,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('train_hey_koshira_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('train_hey_koshira_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WakeWordCalibrationScreen), findsOneWidget);
+      expect(find.text('Wake Phrase 1 of 3 · Normal Voice'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
 
       // Settings -> OEM Battery-Kill Guard screen
+      await tester.ensureVisible(
+        find.text('Battery & Background Reliability'),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Battery & Background Reliability'));
       await tester.pumpAndSettle();
       expect(find.byType(BatteryGuardScreen), findsOneWidget);
       expect(find.text('Google Pixel (Android 14–16)'), findsOneWidget);
       expect(find.text('Samsung Galaxy (One UI)'), findsOneWidget);
+    });
+
+    testWidgets('TodoWizardScreen starts 100% empty with zero preloaded tasks or subtasks', (
+      WidgetTester tester,
+    ) async {
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AuraProvider>.value(
+          value: provider,
+          child: MaterialApp(
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.dawnLavender,
+              brightness: Brightness.dark,
+              useGoogleFonts: false,
+            ),
+            home: const TodoWizardScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Finish research paper'), findsNothing);
+      final goalField = tester.widget<TextField>(
+        find.byKey(const ValueKey('wizard_goal_input')),
+      );
+      expect(goalField.controller?.text ?? '', isEmpty);
+
+      // Enter user's own task and advance to Step 3 -> strictly 0 prefilled subtasks
+      await tester.enterText(
+        find.byKey(const ValueKey('wizard_goal_input')),
+        'My Own Task',
+      );
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 3 · Your Subtasks (0)'), findsOneWidget);
+      provider.dispose();
     });
   });
 }

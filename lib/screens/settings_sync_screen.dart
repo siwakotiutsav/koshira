@@ -28,12 +28,16 @@ class SettingsSyncScreen extends StatefulWidget {
 
 class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
   late TextEditingController _outlookCtrl;
+  late TextEditingController _googleIcsCtrl;
+  late TextEditingController _outlookIcsCtrl;
   bool _controllersInit = false;
 
   @override
   void dispose() {
     if (_controllersInit) {
       _outlookCtrl.dispose();
+      _googleIcsCtrl.dispose();
+      _outlookIcsCtrl.dispose();
     }
     super.dispose();
   }
@@ -46,6 +50,10 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
 
     if (!_controllersInit) {
       _outlookCtrl = TextEditingController(text: oauth.outlookClientId);
+      _googleIcsCtrl =
+          TextEditingController(text: provider.icsFeedConfig.googleIcsUrl);
+      _outlookIcsCtrl =
+          TextEditingController(text: provider.icsFeedConfig.outlookIcsUrl);
       _controllersInit = true;
     }
 
@@ -334,9 +342,115 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
 
           const SizedBox(height: 20),
 
-          // Calendar & Task Integrations
+          // Zero-Login Private .ics Calendar Sync (Recommended)
           Text(
-            'Outlook & Google Calendar Sync',
+            'Calendar Sync (Zero-Login Private .ics)',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.link_rounded, color: aura.primaryAccent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Private .ics Feed URLs · No Login Required',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      Chip(
+                        label: Text(
+                          '${provider.icsFeedConfig.cachedEventCount} cached',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Paste your private .ics (iCal) URL from Google Calendar or Outlook. Imported events are cached locally as Read-Only items; tasks and events you create in Koshira stay 100% Koshira-owned.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('google_ics_url_field'),
+                    controller: _googleIcsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Google Calendar Private .ics URL',
+                      hintText:
+                          'https://calendar.google.com/calendar/ical/.../basic.ics',
+                      helperText:
+                          'Google Calendar → Settings → Secret address in iCal format',
+                      isDense: true,
+                    ),
+                    onChanged: (v) =>
+                        provider.updateIcsFeeds(googleIcsUrl: v),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('outlook_ics_url_field'),
+                    controller: _outlookIcsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Outlook Calendar Published .ics URL',
+                      hintText:
+                          'https://outlook.live.com/owa/calendar/.../calendar.ics',
+                      helperText:
+                          'Outlook → Settings → Shared calendars → Publish a calendar → ICS',
+                      isDense: true,
+                    ),
+                    onChanged: (v) =>
+                        provider.updateIcsFeeds(outlookIcsUrl: v),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('sync_ics_feeds_btn'),
+                        onPressed: provider.isSyncingCalendar
+                            ? null
+                            : () async {
+                                final count = await provider.syncIcsFeedsNow();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Synced $count read-only .ics events locally.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                        icon: const Icon(Icons.sync_rounded, size: 18),
+                        label: Text(
+                          provider.isSyncingCalendar
+                              ? 'Syncing .ics...'
+                              : 'Sync .ics Feeds Now',
+                        ),
+                      ),
+                      Text(
+                        provider.icsFeedConfig.lastStatus,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // Optional Direct OAuth Integrations
+          Text(
+            'Optional Direct OAuth Sync',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),

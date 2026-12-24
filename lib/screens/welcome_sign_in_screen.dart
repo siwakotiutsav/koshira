@@ -297,7 +297,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Connect Accounts',
+          'Optional Calendar Sync',
           style: Theme.of(context)
               .textTheme
               .headlineSmall
@@ -305,7 +305,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Sign in with Google to sync your Google Calendar, Google Tasks, and private Google Drive backups — your data stays strictly in your own Google account.',
+          'No account login is required to use Koshira. You can paste your private Google Calendar or Outlook .ics URL anytime in Settings → Calendar Sync, or optionally sign in with Google for Drive backups.',
           style: TextStyle(color: Colors.white.withValues(alpha: 0.85)),
         ),
         const SizedBox(height: 16),
@@ -323,13 +323,13 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
             label: Text(
               provider.userProfile.isSignedIn
                   ? 'Connected: ${provider.userProfile.email}'
-                  : 'Sign In with Google',
+                  : 'Optional: Sign In with Google',
             ),
           ),
         ),
         const SizedBox(height: 10),
         Text(
-          'You can also connect Google Calendar, Outlook Calendar, or import .ics files anytime from the Calendar Wizard or Settings.',
+          'Prefer zero login? Tap Next or Skip and paste your private Google/Outlook .ics URL in Settings → Calendar Sync.',
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.8),
             fontSize: 12,
@@ -459,37 +459,27 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
           contentPadding: EdgeInsets.zero,
           value: cfg.includeWeather,
           activeThumbColor: Colors.white,
-          title: const Text('Include daily weather & outfit tip',
+          title: const Text('Include today\'s live weather',
               style: TextStyle(color: Colors.white)),
           onChanged: (v) =>
               provider.updateBriefingConfig(cfg.copyWith(includeWeather: v)),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          value: cfg.includeCalendar,
-          activeThumbColor: Colors.white,
-          title: const Text('Include Google & Outlook meetings',
-              style: TextStyle(color: Colors.white)),
-          onChanged: (v) =>
-              provider.updateBriefingConfig(cfg.copyWith(includeCalendar: v)),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
           value: cfg.includeTodos,
           activeThumbColor: Colors.white,
-          title: const Text('Include pending & overdue tasks',
+          title: const Text('Include today\'s to-do list & tasks',
               style: TextStyle(color: Colors.white)),
           onChanged: (v) =>
               provider.updateBriefingConfig(cfg.copyWith(includeTodos: v)),
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: cfg.includeFocusSuggestions,
-          activeThumbColor: Colors.white,
-          title: const Text('Include focus session suggestions',
-              style: TextStyle(color: Colors.white)),
-          onChanged: (v) => provider.updateBriefingConfig(
-              cfg.copyWith(includeFocusSuggestions: v)),
+        const SizedBox(height: 6),
+        Text(
+          'Morning Briefing covers only live weather and today\'s tasks (Quiet-Hour & Silent/DND aware).',
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.78),
+            fontSize: 12,
+          ),
         ),
       ],
     );

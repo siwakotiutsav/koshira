@@ -479,8 +479,8 @@ class DashboardScreen extends StatelessWidget {
                         ),
                         label: Text(
                           provider.isSpeaking
-                              ? 'Stop Briefing'
-                              : 'Play Morning Briefing',
+                              ? 'Stop'
+                              : 'Speak Morning Briefing',
                         ),
                       ),
                       OutlinedButton.icon(
@@ -857,121 +857,103 @@ class DashboardScreen extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Morning Briefing · ${provider.voicePrefs.activeVoiceSummary}',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      Text(
-                        '${cfg.formattedBriefingTime} · ${weather.weatherAwareTip}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: () {
-                    if (provider.isSpeaking) {
-                      provider.stopSpeaking();
-                    } else {
-                      provider.speakMorningBriefing(
-                        userExplicitlyPressedPlay: true,
-                      );
-                    }
-                  },
-                  icon: Icon(
-                    provider.isSpeaking
-                        ? Icons.stop_rounded
-                        : Icons.play_arrow_rounded,
-                    size: 18,
-                  ),
-                  label: Text(provider.isSpeaking ? 'Stop' : 'Play'),
-                ),
-              ],
-            ),
-            if (provider.briefingAudioNotice != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(
-                    Icons.notifications_paused_outlined,
-                    size: 15,
-                    color: aura.primaryAccent,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      provider.briefingAudioNotice!,
-                      style: Theme.of(context).textTheme.bodySmall,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Morning Briefing · Weather & Tasks',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        Text(
+                          '${cfg.formattedBriefingTime} · ${weather.displayTemp(provider.useFahrenheit).round()}${provider.useFahrenheit ? '°F' : '°C'} ${weather.condition} · ${provider.myDayTodos.where((t) => !t.isCompleted).length} open tasks',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
                     ),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('morning_briefing_speak_toggle'),
+                    onPressed: () {
+                      if (provider.isSpeaking) {
+                        provider.stopSpeaking();
+                      } else {
+                        provider.speakMorningBriefing(
+                          userExplicitlyPressedPlay: true,
+                        );
+                      }
+                    },
+                    icon: Icon(
+                      provider.isSpeaking
+                          ? Icons.stop_rounded
+                          : Icons.volume_up_rounded,
+                      size: 18,
+                    ),
+                    label: Text(provider.isSpeaking ? 'Stop' : 'Speak'),
                   ),
                 ],
               ),
-            ],
-            const SizedBox(height: 10),
-            // Morning Briefing 2.0 Actionable Chips
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                ActionChip(
-                  avatar: const Icon(Icons.play_circle_outline_rounded, size: 16),
-                  label: const Text('Start Top Task'),
-                  onPressed: () async {
-                    final top = provider.topOpenTask;
-                    if (top == null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('No open tasks yet — add one to start!'),
-                        ),
-                      );
-                      return;
-                    }
-                    await provider.startResearchFocusSession(
-                      task: top,
-                      openFullscreen: false,
-                    );
-                    onJumpToFocus();
-                  },
-                ),
-                ActionChip(
-                  avatar: const Icon(Icons.event_repeat_rounded, size: 16),
-                  label: Text(
-                    provider.overdueTodos.isEmpty
-                        ? 'Reschedule Overdue'
-                        : 'Reschedule Overdue (${provider.overdueTodos.length})',
-                  ),
-                  onPressed: () async {
-                    final moved = await provider.rescheduleOverdueTasksToToday();
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            moved > 0
-                                ? 'Moved $moved overdue ${moved == 1 ? 'task' : 'tasks'} to Today.'
-                                : 'No overdue tasks to reschedule.',
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                ),
-                ActionChip(
-                  avatar: const Icon(Icons.timer_outlined, size: 16),
-                  label: const Text('Start Focus'),
-                  onPressed: () async {
-                    await provider.startResearchFocusSession(
-                      openFullscreen: false,
-                    );
-                    onJumpToFocus();
-                  },
+              if (provider.briefingAudioNotice != null) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.notifications_paused_outlined,
+                      size: 15,
+                      color: aura.primaryAccent,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        provider.briefingAudioNotice!,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
+              const SizedBox(height: 10),
+              // Clean Weather + Tasks Morning Briefing text preview
+              Text(
+                '${weather.weatherAwareTip}\n${provider.myDayTodos.where((t) => !t.isCompleted).isEmpty ? 'No tasks scheduled for today yet.' : 'Today: ${provider.myDayTodos.where((t) => !t.isCompleted).take(3).map((t) => t.title).join(' · ')}'}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              // Task-only actionable chips (zero Focus session suggestions!)
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    avatar: const Icon(Icons.checklist_rounded, size: 16),
+                    label: const Text('View Today\'s Tasks'),
+                    onPressed: onJumpToTodo,
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.event_repeat_rounded, size: 16),
+                    label: Text(
+                      provider.overdueTodos.isEmpty
+                          ? 'Reschedule Overdue'
+                          : 'Reschedule Overdue (${provider.overdueTodos.length})',
+                    ),
+                    onPressed: () async {
+                      final moved = await provider.rescheduleOverdueTasksToToday();
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              moved > 0
+                                  ? 'Moved $moved overdue ${moved == 1 ? 'task' : 'tasks'} to Today.'
+                                  : 'No overdue tasks to reschedule.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
             if (provider.lastSpeechError != null) ...[
               const SizedBox(height: 8),
               Text(

@@ -1,14 +1,15 @@
-import 'package:intl/intl.dart';
 import '../models/models.dart';
 
-/// Composes Koshira's structured Morning Briefing notification and daily summary
-/// (text/notification-first, zero TTS/voice dependencies).
+/// Composes Koshira's clean Morning Briefing — strictly covering ONLY:
+/// 1. Today's live weather
+/// 2. Today's to-do list / tasks
+/// (Zero Focus/Research session suggestions or extra clutter).
 class MorningBriefingService {
   static String buildBriefingText({
     required MorningBriefingConfig config,
     required WeatherData weather,
     required bool useFahrenheit,
-    required List<CalendarEvent> todayEvents,
+    List<CalendarEvent> todayEvents = const [],
     required List<TodoItem> todayTodos,
     required List<TodoItem> allTodos,
     List<ReminderItem> highPriorityReminders = const [],
@@ -17,7 +18,6 @@ class MorningBriefingService {
     DateTime? now,
   }) {
     final current = now ?? DateTime.now();
-    final timeFormat = DateFormat('h:mm a');
     final buf = StringBuffer();
 
     final greeting = current.hour < 12
@@ -31,6 +31,7 @@ class MorningBriefingService {
         : '';
     buf.writeln('$greeting$namePart.');
 
+    // 1. Live Weather
     if (config.includeWeather) {
       final temp = weather.displayTemp(useFahrenheit).round();
       final unit = useFahrenheit ? '°F' : '°C';
@@ -42,73 +43,20 @@ class MorningBriefingService {
       }
     }
 
-    // Today's meetings, tasks, and focus blocks combined in clean bullet list
-    final todayLines = <String>[];
-    if (config.includeCalendar) {
-      final sortedEvents = [...todayEvents]
-        ..sort((a, b) => a.startTime.compareTo(b.startTime));
-      for (final evt in sortedEvents.take(5)) {
-        todayLines.add('${evt.title} at ${timeFormat.format(evt.startTime)}');
-      }
-    }
+    // 2. Today's Tasks ONLY (no focus suggestions, no extra prompts)
     if (config.includeTodos) {
       final pendingToday = todayTodos.where((t) => !t.isCompleted).toList();
-      for (final t in pendingToday.take(5)) {
-        todayLines.add(t.title);
-      }
-    }
-
-    if (todayLines.isNotEmpty) {
       buf.writeln();
-      buf.writeln('Today:');
-      for (final line in todayLines) {
-        buf.writeln('- $line');
-      }
-    }
-
-    if (config.includePriorityReminders && highPriorityReminders.isNotEmpty) {
-      buf.writeln();
-      buf.writeln('High-Priority Reminders:');
-      for (final r in highPriorityReminders.take(3)) {
-        buf.writeln('- ${r.title} (${timeFormat.format(r.scheduledAt)})');
-      }
-    }
-
-    if (config.includeHabitReminders) {
-      final remainingHabits = activeHabits
-          .where((h) => !h.isPaused && !h.isDoneOn(current))
-          .toList();
-      if (remainingHabits.isNotEmpty) {
-        buf.writeln();
-        buf.writeln('Habit Reminders:');
-        for (final h in remainingHabits.take(3)) {
-          final streak = h.currentStreak(current);
-          buf.writeln(
-            '- ${h.title}${streak > 0 ? ' ($streak-day streak)' : ''}',
-          );
+      buf.writeln('Today\'s Tasks:');
+      if (pendingToday.isEmpty) {
+        buf.writeln('- No tasks scheduled for today yet.');
+      } else {
+        for (final t in pendingToday.take(6)) {
+          buf.writeln('- ${t.title}');
         }
       }
     }
 
-    if (config.includeFocusSuggestions) {
-      final topTask = allTodos
-          .where((t) => !t.isCompleted)
-          .toList()
-        ..sort((a, b) => b.priority.index.compareTo(a.priority.index));
-      buf.writeln();
-      buf.writeln('Focus Session Suggestion:');
-      if (topTask.isNotEmpty) {
-        buf.writeln(
-          '- ${focusSettings.focusMinutes}m ${focusSettings.mode.label} for "${topTask.first.title}"',
-        );
-      } else {
-        buf.writeln(
-          '- Schedule a ${focusSettings.focusMinutes}m ${focusSettings.mode.label} to protect deep work time.',
-        );
-      }
-    }
-
-    // Pending & overdue summary line
     final startOfToday = DateTime(current.year, current.month, current.day);
     final pendingCount = allTodos.where((t) => !t.isCompleted).length;
     final overdueCount = allTodos
@@ -134,11 +82,11 @@ class MorningBriefingService {
     return buf.toString().trim();
   }
 
-  /// Short one-line notification body for OS notification banners.
+  /// Short one-line notification body for OS notification banners (Weather + Tasks only).
   static String buildNotificationSummary({
     required WeatherData weather,
     required bool useFahrenheit,
-    required List<CalendarEvent> todayEvents,
+    List<CalendarEvent> todayEvents = const [],
     required List<TodoItem> allTodos,
     DateTime? now,
   }) {
@@ -155,14 +103,13 @@ class MorningBriefingService {
               t.dueDate!.isBefore(startOfToday),
         )
         .length;
-    return '$temp$unit ${weather.condition} · ${todayEvents.length} meetings · '
+    return '$temp$unit ${weather.condition} · '
         '$pendingCount pending${overdueCount > 0 ? ', $overdueCount overdue' : ''}';
   }
 
-  /// Morning Briefing 2.0: Determines whether automatic spoken audio readout
-  /// should be suppressed (device on Silent/DND, inside Quiet Hours when
-  /// Morning Briefing bypass is off, or outside the configured morning window).
-  /// When suppressed, Koshira still shows the clean text briefing card instead.
+  /// Morning Briefing Quiet-Hour & Silent/DND Guard: automatically skips spoken
+  /// readout when device is on Silent/DND or outside the configured morning/quiet
+  /// window, showing the clean text card instead.
   static ({bool suppress, String reason}) shouldSuppressBriefingAudio({
     required DateTime now,
     required MorningBriefingConfig config,
@@ -185,10 +132,11 @@ class MorningBriefingService {
         reason: 'Audio skipped — Quiet Hours are active.',
       );
     }
-    // Morning window: from wake-up time (minus 30m) up to 4 hours after briefing time
     final nowMins = now.hour * 60 + now.minute;
-    final startWindow = ((config.wakeUpHour * 60 + config.wakeUpMinute) - 30).clamp(0, 1439);
-    final endWindow = ((config.briefingHour * 60 + config.briefingMinute) + 240).clamp(0, 1439);
+    final startWindow =
+        ((config.wakeUpHour * 60 + config.wakeUpMinute) - 30).clamp(0, 1439);
+    final endWindow =
+        ((config.briefingHour * 60 + config.briefingMinute) + 240).clamp(0, 1439);
     if (nowMins < startWindow || nowMins > endWindow) {
       return (
         suppress: true,

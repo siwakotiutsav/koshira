@@ -23,12 +23,13 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  // Radical declutter — strictly 4 top-level tabs:
-  // 0: Home · 1: Tasks · 2: Focus · 3: Settings
+  // Clean 5-Tab Navigation Shell:
+  // 0: Home · 1: Tasks · 2: Calendar · 3: Focus · 4: Settings
   static const int _tabHome = 0;
   static const int _tabTasks = 1;
-  static const int _tabFocus = 2;
-  static const int _tabSettings = 3;
+  static const int _tabCalendar = 2;
+  static const int _tabFocus = 3;
+  static const int _tabSettings = 4;
 
   static const _navItems = [
     (
@@ -40,6 +41,11 @@ class _HomeShellState extends State<HomeShell> {
       icon: Icons.checklist_outlined,
       active: Icons.checklist_rounded,
       label: 'Tasks',
+    ),
+    (
+      icon: Icons.calendar_month_outlined,
+      active: Icons.calendar_month_rounded,
+      label: 'Calendar',
     ),
     (
       icon: Icons.timer_outlined,
@@ -62,7 +68,7 @@ class _HomeShellState extends State<HomeShell> {
     _screens = [
       DashboardScreen(
         onJumpToTodo: () => _selectTab(_tabTasks),
-        onJumpToCalendar: _openFullCalendar,
+        onJumpToCalendar: () => _selectTab(_tabCalendar),
         onJumpToFocus: () => _selectTab(_tabFocus),
         onJumpToAlarm: _openBriefingAndAlarms,
         onJumpToSettings: () => _selectTab(_tabSettings),
@@ -71,6 +77,7 @@ class _HomeShellState extends State<HomeShell> {
         onJumpToFocus: () => _selectTab(_tabFocus),
         onJumpToSettings: () => _selectTab(_tabSettings),
       ),
+      const CalendarScreen(),
       const FocusHabitsScreen(),
       const SettingsSyncScreen(),
     ];
@@ -106,7 +113,7 @@ class _HomeShellState extends State<HomeShell> {
       case 'open_tasks':
         _selectTab(_tabTasks);
       case 'open_calendar':
-        _openFullCalendar();
+        _selectTab(_tabCalendar);
       case 'open_focus':
       case 'toggle_focus':
       case 'start_detox':
@@ -120,17 +127,6 @@ class _HomeShellState extends State<HomeShell> {
     final safeIdx = idx.clamp(0, _screens.length - 1);
     if (safeIdx == _index) return;
     setState(() => _index = safeIdx);
-  }
-
-  void _openFullCalendar() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('Calendar')),
-          body: const CalendarScreen(),
-        ),
-      ),
-    );
   }
 
   void _openBriefingAndAlarms() {
