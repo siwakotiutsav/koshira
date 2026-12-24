@@ -2,6 +2,34 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [5.1.0] - 2026-12-24
+### Android Home-Screen Widgets, Kokoro NPU Acceleration & Streaming, Hands-Free "Hey Koshira" Wake Word, Ctrl+Shift+K Quick-Add, Smarter Focus, Briefing 2.0, Fixed Android APK Installer & Battery Guard
+- **Android Home-Screen Widgets (Native Light/Dark Aware):**
+  - **Today's Tasks Widget:** Live top tasks with one-tap checkboxes and a `+` quick-add launch button.
+  - **Calendar Widget:** Compact agenda of today's upcoming Google + Outlook + local events.
+  - **Focus / Research Widget:** Live session countdown with one-tap Start / Pause toggle.
+  - **Hard Lock Detox Widget:** Armed/active status & countdown with one-tap Start Lock respecting unbreakable schedules.
+- **Kokoro v5.1 — Strict 2 Voices, NPU-First Acceleration & Parallel Sentence Streaming:**
+  - Keeps strictly 2 natural voices (`af_heart` Female & `am_michael` Male) with **zero silent fallback** to `flutter_tts`.
+  - Automatically prioritizes hardware NPU execution providers (`NNAPI` on Pixel Tensor G5, `QNN` → `NNAPI` on Snapdragon Android, `QNN` → `DirectML` on Windows ARM64 Snapdragon X Elite, `DirectML` on Windows x64, `CoreML` on Apple Neural Engine, multi-threaded `CPU` last resort) and displays active `Backend: ...` diagnostics in **Settings → Voice**.
+  - Runs 1 tiny silent `"hi"` warmup inference on startup to pre-compile NPU graphs, caches common cues for `<10 ms` playback, and streams multi-sentence Morning Briefings in parallel so sentence 1 plays while sentence 2 synthesizes.
+- **Hands-Free Wake Word ("Hey Koshira") & Offline Voice Commands:**
+  - Strictly opt-in 100% on-device wake phrase listener (`"Hey Koshira"` + custom wake phrase) with transparent Android foreground microphone notification, automatic phone-call yield, and Quiet-Hour / silent-mode awareness.
+  - Supports local offline-first commands for adding tasks, marking tasks complete, starting Focus/Research Mode, enabling Hard Lock Detox, querying next task, and reading the Morning Briefing.
+- **Frictionless Capture (Zero-App-Open):**
+  - **Windows Global Hotkey (`Ctrl+Shift+K`):** Opens a native frameless topmost floating Quick-Add popup from anywhere without bringing the main window to the front.
+  - **One-Tap Voice-to-Task Dump:** Built-in mic button inside Quick Add parsing title, due date/time, and priority locally into Tasks.
+- **Smarter Focus & Research Mode:**
+  - **Auto-Link to Hard Lock Detox:** Optional toggle automatically enabling Hard Lock for the exact same duration when starting Research Mode.
+  - **Adaptive Break Suggestions (`5m` / `15m`)** and **1-Tap Session Reflections (`Locked In` / `Okay` / `Distracted`)** saved to history to track Peak Focus Hours.
+- **Morning Briefing 2.0:**
+  - Added 3 actionable chips under the Home Morning Briefing card (`Start Top Task`, `Reschedule Overdue`, `Start Focus`) plus automatic audio suppression when the device is on Silent/DND or outside the configured morning/quiet window.
+- **Fixed Android In-App Updater APK Installation:**
+  - Added `REQUEST_INSTALL_PACKAGES`, `FileProvider` (`@xml/file_paths`) generating valid `content://` URIs with `FLAG_GRANT_READ_URI_PERMISSION`, guided "Install unknown apps" system toggle with automatic `onResume` re-check, ABI-matched APK selection (`arm64-v8a` / universal), byte-size & ZIP header integrity verification, and clear error reporting.
+- **Reliability & Local Snapshot:**
+  - Added **OEM Battery-Kill Guard** in Settings with live exemption check + guided setup for Pixel, Samsung, Xiaomi/HyperOS, and OnePlus.
+  - Upgraded **One-Tap Local Snapshot** JSON backup/restore to cover tasks, Focus/Research reflections, Detox Hard Lock rules, and voice/wake-word preferences.
+
 ## [5.0.0] - 2026-12-24
 ### Clean 4-Tab Shell, On-Demand Instant 2-Voice Kokoro (Zero Fallback), Hard Lock Mode, Accurate Focus Elapsed Timer & Android Overlay Fix
 - **Removed Gemini Live Voice Completely & Added On-Demand Instant 2-Voice Kokoro:**

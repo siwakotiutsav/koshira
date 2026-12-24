@@ -8,14 +8,26 @@
 namespace {
 constexpr wchar_t kFloatingClassName[] = L"KoshiraFloatingTimerOverlayWnd";
 constexpr wchar_t kDetoxClassName[] = L"KoshiraDetoxBlockOverlayWnd";
+constexpr wchar_t kQuickAddClassName[] = L"KoshiraQuickAddPopupWnd";
 constexpr UINT_PTR kDetoxTimerId = 4501;
+constexpr int kQuickAddHotkeyId = 5101;
+constexpr int kQuickAddEditId = 5102;
+constexpr int kQuickAddAddBtnId = 5103;
+constexpr int kQuickAddVoiceBtnId = 5104;
 constexpr int kFloatingWidth = 228;
 constexpr int kFloatingHeight = 68;
+constexpr int kQuickAddWidth = 540;
+constexpr int kQuickAddHeight = 114;
 }  // namespace
 
 KoshiraOsOverlays::KoshiraOsOverlays(HWND main_hwnd) : main_hwnd_(main_hwnd) {}
 
 KoshiraOsOverlays::~KoshiraOsOverlays() {
+  if (hotkey_registered_ && main_hwnd_ != nullptr) {
+    UnregisterHotKey(main_hwnd_, kQuickAddHotkeyId);
+    hotkey_registered_ = false;
+  }
+  HideQuickAddPopup();
   HideFloatingTimer();
   HideDetoxOverlay();
 }
@@ -54,6 +66,23 @@ void KoshiraOsOverlays::RegisterChannel(flutter::BinaryMessenger* messenger) {
                  result) {
         HandleMethodCall(call, std::move(result));
       });
+
+  // Register global Ctrl+Shift+K hotkey for zero-app-open Quick-Add capture
+  if (main_hwnd_ != nullptr && !hotkey_registered_) {
+    hotkey_registered_ =
+        RegisterHotKey(main_hwnd_, kQuickAddHotkeyId,
+                       MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'K') != FALSE;
+  }
+}
+
+void KoshiraOsOverlays::HandleHotKey(int hotkey_id) {
+  if (hotkey_id == kQuickAddHotkeyId) {
+    if (quick_add_hwnd_ != nullptr) {
+      HideQuickAddPopup();
+    } else {
+      ShowQuickAddPopup();
+    }
+  }
 }
 
 void KoshiraOsOverlays::NotifyWindowMinimized(bool minimized) {
@@ -190,6 +219,12 @@ void KoshiraOsOverlays::HandleMethodCall(
 
   if (method == "hideDetoxOverlay") {
     HideDetoxOverlay();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "showQuickAddPopup") {
+    ShowQuickAddPopup();
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -530,6 +565,217 @@ LRESULT CALLBACK KoshiraOsOverlays::DetoxWndProc(HWND hwnd, UINT msg,
         }
       }
       return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void KoshiraOsOverlays::ShowQuickAddPopup() {
+  if (quick_add_hwnd_ != nullptr) {
+    SetForegroundWindow(quick_add_hwnd_);
+    if (quick_add_edit_hwnd_ != nullptr) SetFocus(quick_add_edit_hwnd_);
+    return;
+  }
+
+  HINSTANCE hinst = GetModuleHandleW(nullptr);
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = QuickAddWndProc;
+  wc.hInstance = hinst;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = kQuickAddClassName;
+  RegisterClassExW(&wc);
+
+  RECT work_area = {0, 0, 1280, 720};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
+  int x = work_area.left + ((work_area.right - work_area.left) - kQuickAddWidth) / 2;
+  int y = work_area.top + 110;
+
+  quick_add_hwnd_ = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+      kQuickAddClassName,
+      L"Koshira Quick Add",
+      WS_POPUP | WS_VISIBLE,
+      x, y, kQuickAddWidth, kQuickAddHeight,
+      nullptr, nullptr, hinst, this);
+
+  if (quick_add_hwnd_ == nullptr) return;
+
+  HRGN rgn = CreateRoundRectRgn(0, 0, kQuickAddWidth + 1, kQuickAddHeight + 1, 20, 20);
+  SetWindowRgn(quick_add_hwnd_, rgn, TRUE);
+
+  HFONT input_font = CreateFontW(
+      20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+      DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+  quick_add_edit_hwnd_ = CreateWindowExW(
+      WS_EX_CLIENTEDGE,
+      L"EDIT",
+      L"",
+      WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+      18, 46, kQuickAddWidth - 184, 34,
+      quick_add_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kQuickAddEditId)),
+      hinst, nullptr);
+
+  if (quick_add_edit_hwnd_ != nullptr) {
+    SendMessageW(quick_add_edit_hwnd_, WM_SETFONT,
+                 reinterpret_cast<WPARAM>(input_font), TRUE);
+    SetWindowLongPtrW(quick_add_edit_hwnd_, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(this));
+    orig_edit_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        quick_add_edit_hwnd_, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(QuickAddEditSubProc)));
+  }
+
+  HWND add_btn = CreateWindowExW(
+      0, L"BUTTON", L"Add",
+      WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+      kQuickAddWidth - 156, 46, 68, 34,
+      quick_add_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kQuickAddAddBtnId)),
+      hinst, nullptr);
+  if (add_btn != nullptr) {
+    SendMessageW(add_btn, WM_SETFONT, reinterpret_cast<WPARAM>(input_font), TRUE);
+  }
+
+  HWND voice_btn = CreateWindowExW(
+      0, L"BUTTON", L"Mic",
+      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+      kQuickAddWidth - 80, 46, 62, 34,
+      quick_add_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kQuickAddVoiceBtnId)),
+      hinst, nullptr);
+  if (voice_btn != nullptr) {
+    SendMessageW(voice_btn, WM_SETFONT, reinterpret_cast<WPARAM>(input_font), TRUE);
+  }
+
+  SetForegroundWindow(quick_add_hwnd_);
+  if (quick_add_edit_hwnd_ != nullptr) {
+    SetFocus(quick_add_edit_hwnd_);
+  }
+}
+
+void KoshiraOsOverlays::HideQuickAddPopup() {
+  if (quick_add_hwnd_ != nullptr) {
+    DestroyWindow(quick_add_hwnd_);
+    quick_add_hwnd_ = nullptr;
+    quick_add_edit_hwnd_ = nullptr;
+    orig_edit_proc_ = nullptr;
+  }
+}
+
+void KoshiraOsOverlays::SubmitQuickAddFromEdit() {
+  if (quick_add_edit_hwnd_ == nullptr) return;
+  wchar_t buf[1024] = {0};
+  GetWindowTextW(quick_add_edit_hwnd_, buf, 1023);
+  std::string utf8 = WideToUtf8(std::wstring(buf));
+  HideQuickAddPopup();
+  if (!utf8.empty() && channel_) {
+    channel_->InvokeMethod(
+        "onQuickAddSubmitted",
+        std::make_unique<flutter::EncodableValue>(utf8));
+  }
+}
+
+void KoshiraOsOverlays::PaintQuickAddPopup(HWND hwnd) {
+  PAINTSTRUCT ps;
+  HDC hdc = BeginPaint(hwnd, &ps);
+  RECT rc;
+  GetClientRect(hwnd, &rc);
+
+  HBRUSH bg = CreateSolidBrush(RGB(34, 18, 62));
+  FillRect(hdc, &rc, bg);
+  DeleteObject(bg);
+
+  HPEN border_pen = CreatePen(PS_SOLID, 2, RGB(168, 85, 247));
+  HGDIOBJ old_pen = SelectObject(hdc, border_pen);
+  HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+  RoundRect(hdc, 1, 1, rc.right - 1, rc.bottom - 1, 18, 18);
+  SelectObject(hdc, old_brush);
+  SelectObject(hdc, old_pen);
+  DeleteObject(border_pen);
+
+  SetBkMode(hdc, TRANSPARENT);
+  HFONT title_font = CreateFontW(
+      15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+      DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+  HGDIOBJ old_font = SelectObject(hdc, title_font);
+  SetTextColor(hdc, RGB(216, 180, 254));
+  RECT trc = {18, 12, rc.right - 18, 38};
+  DrawTextW(hdc, L"Koshira Quick Add (Ctrl+Shift+K)  ·  Enter to save  ·  Esc to close",
+            -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  SelectObject(hdc, old_font);
+  DeleteObject(title_font);
+
+  EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK KoshiraOsOverlays::QuickAddEditSubProc(HWND hwnd, UINT msg,
+                                                        WPARAM wparam,
+                                                        LPARAM lparam) {
+  auto* self = reinterpret_cast<KoshiraOsOverlays*>(
+      GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (self != nullptr) {
+    if (msg == WM_KEYDOWN) {
+      if (wparam == VK_RETURN) {
+        self->SubmitQuickAddFromEdit();
+        return 0;
+      }
+      if (wparam == VK_ESCAPE) {
+        self->HideQuickAddPopup();
+        return 0;
+      }
+    }
+    if (self->orig_edit_proc_ != nullptr) {
+      return CallWindowProcW(self->orig_edit_proc_, hwnd, msg, wparam, lparam);
+    }
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+LRESULT CALLBACK KoshiraOsOverlays::QuickAddWndProc(HWND hwnd, UINT msg,
+                                                    WPARAM wparam,
+                                                    LPARAM lparam) {
+  auto* self = reinterpret_cast<KoshiraOsOverlays*>(
+      GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    self = reinterpret_cast<KoshiraOsOverlays*>(cs->lpCreateParams);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+  }
+
+  if (self == nullptr) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+
+  switch (msg) {
+    case WM_PAINT:
+      self->PaintQuickAddPopup(hwnd);
+      return 0;
+    case WM_COMMAND: {
+      int id = LOWORD(wparam);
+      if (id == kQuickAddAddBtnId) {
+        self->SubmitQuickAddFromEdit();
+        return 0;
+      }
+      if (id == kQuickAddVoiceBtnId) {
+        self->HideQuickAddPopup();
+        if (self->channel_) {
+          self->channel_->InvokeMethod(
+              "onQuickAddVoiceRequested",
+              std::make_unique<flutter::EncodableValue>(true));
+        }
+        return 0;
+      }
+      break;
+    }
+    case WM_KEYDOWN:
+      if (wparam == VK_ESCAPE) {
+        self->HideQuickAddPopup();
+        return 0;
+      }
+      break;
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }

@@ -76,6 +76,10 @@ void _kokoroWorkerMain(SendPort mainSendPort) {
         final numThreads = message['numThreads'] as int? ?? 4;
         final warmupSid = message['warmupSid'] as int? ?? 3;
         final doWarmup = message['doWarmup'] as bool? ?? true;
+        final providerChain = (message['providerChain'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const ['cpu'];
 
         if (!bindingsInitialized) {
           String? windowsDllDir;
@@ -95,41 +99,69 @@ void _kokoroWorkerMain(SendPort mainSendPort) {
           bindingsInitialized = true;
         }
 
-        final config = sherpa_onnx.OfflineTtsConfig(
-          model: sherpa_onnx.OfflineTtsModelConfig(
-            kokoro: sherpa_onnx.OfflineTtsKokoroModelConfig(
-              model: modelPath,
-              voices: voicesPath,
-              tokens: tokensPath,
-              lexicon: lexiconPath,
-            ),
-            numThreads: numThreads,
-            debug: false,
-            provider: 'cpu',
-          ),
-          maxNumSentences: 1,
-        );
-
-        tts = sherpa_onnx.OfflineTts(config);
-        final loadMs = sw.elapsedMilliseconds;
-
+        String activeProvider = 'cpu';
+        int loadMs = 0;
         int warmupMs = 0;
-        if (doWarmup) {
-          final warmSw = Stopwatch()..start();
-          tts!.generateWithConfig(
-            text: 'Ready.',
-            config: sherpa_onnx.OfflineTtsGenerationConfig(
-              sid: warmupSid,
-              speed: 1.0,
-            ),
-          );
-          warmSw.stop();
-          warmupMs = warmSw.elapsedMilliseconds;
+        Object? lastErr;
+
+        // NPU-first execution provider cascade (NNAPI / QNN / DirectML / CoreML -> CPU)
+        // Always stays strictly inside Kokoro ONNX — NEVER falls back to flutter_tts.
+        for (final candidate in providerChain) {
+          try {
+            freeTts();
+            final trySw = Stopwatch()..start();
+            final config = sherpa_onnx.OfflineTtsConfig(
+              model: sherpa_onnx.OfflineTtsModelConfig(
+                kokoro: sherpa_onnx.OfflineTtsKokoroModelConfig(
+                  model: modelPath,
+                  voices: voicesPath,
+                  tokens: tokensPath,
+                  lexicon: lexiconPath,
+                ),
+                numThreads: numThreads,
+                debug: false,
+                provider: candidate,
+              ),
+              maxNumSentences: 1,
+            );
+            final created = sherpa_onnx.OfflineTts(config);
+            loadMs = trySw.elapsedMilliseconds;
+
+            if (doWarmup) {
+              // 1 tiny silent warmup inference ("hi") compiles NPU/DirectML/CoreML graphs ahead of time
+              final warmSw = Stopwatch()..start();
+              final warmAudio = created.generateWithConfig(
+                text: 'hi',
+                config: sherpa_onnx.OfflineTtsGenerationConfig(
+                  sid: warmupSid,
+                  speed: 1.0,
+                ),
+              );
+              warmSw.stop();
+              if (warmAudio.samples.isEmpty || warmAudio.sampleRate <= 0) {
+                created.free();
+                throw StateError('Provider "$candidate" produced empty warmup samples');
+              }
+              warmupMs = warmSw.elapsedMilliseconds;
+            }
+            tts = created;
+            activeProvider = candidate;
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e;
+            freeTts();
+          }
+        }
+
+        if (tts == null) {
+          throw lastErr ?? StateError('No Kokoro execution provider initialized');
         }
 
         sw.stop();
         replyPort?.send({
           'ok': true,
+          'provider': activeProvider,
           'loadMs': loadMs,
           'warmupMs': warmupMs,
           'totalMs': sw.elapsedMilliseconds,
@@ -249,14 +281,95 @@ class KokoroTtsService {
 
   static const List<String> commonCues = [
     'Good morning.',
+    'Done.',
+    'Task added.',
+    'Task marked complete.',
     'Focus session started.',
     'Research session started.',
+    'Hard Lock active.',
     'Great work! Take a short break.',
     'Stay focused. Return to your goal.',
   ];
 
   static int speakerIdFor(KoshiraVoiceType type) =>
       type == KoshiraVoiceType.kokoroMale ? maleMichaelSid : femaleHeartSid;
+
+  /// Resolves the NPU-first execution provider priority list for Kokoro ONNX:
+  /// - Pixel / Tensor Android -> `['nnapi', 'cpu']`
+  /// - Snapdragon Android -> `['qnn', 'nnapi', 'cpu']`
+  /// - Windows ARM64 / Snapdragon X Elite -> `['qnn', 'directml', 'cpu']`
+  /// - Windows x64 -> `['directml', 'cpu']`
+  /// - iOS / macOS -> `['coreml', 'cpu']`
+  /// - Linux / fallback -> `['cpu']`
+  static List<String> resolveExecutionProviderChain(DeviceHardwareInfo hw) {
+    final platform = hw.platform.toLowerCase();
+    final desc = hw.combinedDescriptor;
+    if (platform == 'android') {
+      final isPixelTensor = desc.contains('pixel') ||
+          desc.contains('tensor') ||
+          desc.contains('google') ||
+          desc.contains('zuma') ||
+          desc.contains('laguna');
+      if (isPixelTensor) {
+        return const ['nnapi', 'cpu'];
+      }
+      final isSnapdragon = desc.contains('qualcomm') ||
+          desc.contains('qcom') ||
+          desc.contains('snapdragon') ||
+          desc.contains('sm8') ||
+          desc.contains('oryon');
+      if (isSnapdragon) {
+        return const ['qnn', 'nnapi', 'cpu'];
+      }
+      return const ['nnapi', 'cpu'];
+    }
+    if (platform == 'windows') {
+      final isArmOrSnapdragon = desc.contains('arm64') ||
+          desc.contains('qualcomm') ||
+          desc.contains('snapdragon') ||
+          desc.contains('oryon');
+      if (isArmOrSnapdragon) {
+        return const ['qnn', 'directml', 'cpu'];
+      }
+      return const ['directml', 'cpu'];
+    }
+    if (platform == 'ios' || platform == 'macos') {
+      return const ['coreml', 'cpu'];
+    }
+    return const ['cpu'];
+  }
+
+  /// Human-readable backend diagnostic string surfaced in Settings → Voice.
+  static String formatBackendLabel(String provider) => switch (provider.toLowerCase()) {
+        'nnapi' => 'Backend: NPU (NNAPI)',
+        'qnn' => 'Backend: QNN',
+        'directml' => 'Backend: DirectML',
+        'coreml' => 'Backend: CoreML',
+        _ => 'Backend: CPU',
+      };
+
+  /// Splits longer utterances (e.g. Morning Briefings) into clean sentence chunks
+  /// so sentence 1 plays immediately while sentence 2 synthesizes in parallel.
+  static List<String> splitIntoSentences(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return const [];
+    final rawParts = cleaned
+        .split(RegExp(r'(?<=[.!?])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (rawParts.length <= 1) return [cleaned];
+
+    final merged = <String>[];
+    for (final part in rawParts) {
+      if (merged.isNotEmpty && part.length < 14) {
+        merged[merged.length - 1] = '${merged.last} $part';
+      } else {
+        merged.add(part);
+      }
+    }
+    return merged;
+  }
 
   Isolate? _workerIsolate;
   SendPort? _workerSendPort;
@@ -266,6 +379,7 @@ class KokoroTtsService {
   KokoroReadinessState _readiness = KokoroReadinessState.notInstalled;
   double _downloadProgress = 0.0;
   String _statusDetail = 'Not downloaded · Tap Download Studio Voice (~110 MB)';
+  String _activeBackend = 'cpu';
   String? _modelDirPath;
   String? _wavCacheDirPath;
   int _cacheHitCount = 0;
@@ -289,6 +403,8 @@ class KokoroTtsService {
   KokoroReadinessState get readiness => _readiness;
   double get downloadProgress => _downloadProgress;
   String get statusDetail => _statusDetail;
+  String get activeBackend => _activeBackend;
+  String get activeBackendLabel => formatBackendLabel(_activeBackend);
   bool get isEngineLoaded => _isEngineLoaded;
   bool get isDownloaded => _isDownloaded;
   int get cacheHitCount => _cacheHitCount;
@@ -595,6 +711,8 @@ class KokoroTtsService {
           ? '$dir${sep}lexicon-us-en.txt,${customLex.path}'
           : '$dir${sep}lexicon-us-en.txt';
 
+      final hwInfo = await DeviceBridge.getDeviceHardwareInfo();
+      final providerChain = resolveExecutionProviderChain(hwInfo);
       final threads = Platform.numberOfProcessors.clamp(2, 4);
       final resp = await _sendWorkerCmd({
         'cmd': 'init',
@@ -605,15 +723,17 @@ class KokoroTtsService {
         'numThreads': threads,
         'warmupSid': speakerIdFor(voiceType),
         'doWarmup': true,
+        'providerChain': providerChain,
       });
 
       if (resp['ok'] == true) {
         _isEngineLoaded = true;
+        _activeBackend = (resp['provider'] as String? ?? 'cpu').toLowerCase();
         _readiness = KokoroReadinessState.ready;
         final totalMs = resp['totalMs'] ?? 0;
         _statusDetail =
-            'Kokoro Studio Ready · Preloaded in ${totalMs}ms (instant playback)';
-        debugPrint('[Kokoro] Preloaded & warmed in ${totalMs}ms');
+            'Kokoro Ready · $activeBackendLabel · Preloaded in ${totalMs}ms';
+        debugPrint('[Kokoro] Preloaded ($activeBackendLabel) in ${totalMs}ms');
         onStateChanged?.call();
 
         if (warmCommonCues) {

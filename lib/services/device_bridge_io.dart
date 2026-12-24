@@ -58,9 +58,58 @@ class DeviceAppEntry {
   });
 }
 
+class DeviceHardwareInfo {
+  final String platform;
+  final String manufacturer;
+  final String model;
+  final String hardware;
+  final String socManufacturer;
+  final String socModel;
+  final List<String> abis;
+
+  const DeviceHardwareInfo({
+    required this.platform,
+    this.manufacturer = '',
+    this.model = '',
+    this.hardware = '',
+    this.socManufacturer = '',
+    this.socModel = '',
+    this.abis = const [],
+  });
+
+  String get combinedDescriptor =>
+      '$manufacturer $model $hardware $socManufacturer $socModel'.toLowerCase();
+}
+
+class ApkInstallResult {
+  final bool ok;
+  final bool needsPermission;
+  final String error;
+
+  const ApkInstallResult({
+    required this.ok,
+    this.needsPermission = false,
+    this.error = '',
+  });
+}
+
 class DeviceBridge {
   static const MethodChannel _channel = MethodChannel('com.koshira.app/device');
   static Process? _activeUnixAudioProc;
+  static void Function(String utterance)? _onWakeWordUtterance;
+
+  static void setOnWakeWordUtterance(void Function(String utterance)? cb) {
+    _onWakeWordUtterance = cb;
+    if (cb == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onWakeWordUtterance' && call.arguments is String) {
+        _onWakeWordUtterance?.call(call.arguments as String);
+      }
+    });
+  }
 
   static const List<DeviceAppEntry> fallbackApps = [
     DeviceAppEntry(name: 'YouTube', identifier: 'youtube', category: 'Video'),
@@ -392,6 +441,170 @@ try {
       }
     } catch (_) {
       _activeUnixAudioProc = null;
+    }
+  }
+
+  /// Queries SoC / architecture metadata for NPU-first Kokoro provider selection
+  /// and ABI-matched Android APK updates.
+  static Future<DeviceHardwareInfo> getDeviceHardwareInfo() async {
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _channel
+            .invokeMethod<Map<dynamic, dynamic>>('getDeviceHardwareInfo');
+        if (raw != null) {
+          return DeviceHardwareInfo(
+            platform: 'android',
+            manufacturer: (raw['manufacturer'] ?? '').toString(),
+            model: (raw['model'] ?? '').toString(),
+            hardware: (raw['hardware'] ?? '').toString(),
+            socManufacturer: (raw['socManufacturer'] ?? '').toString(),
+            socModel: (raw['socModel'] ?? '').toString(),
+            abis: (raw['abis'] as List?)?.map((e) => e.toString()).toList() ??
+                const [],
+          );
+        }
+      } catch (_) {}
+      return const DeviceHardwareInfo(platform: 'android');
+    }
+    if (Platform.isWindows) {
+      final arch = Platform.environment['PROCESSOR_ARCHITECTURE'] ?? '';
+      final id = Platform.environment['PROCESSOR_IDENTIFIER'] ?? '';
+      return DeviceHardwareInfo(
+        platform: 'windows',
+        hardware: arch,
+        socModel: id,
+        abis: [arch],
+      );
+    }
+    if (Platform.isIOS) return const DeviceHardwareInfo(platform: 'ios');
+    if (Platform.isMacOS) return const DeviceHardwareInfo(platform: 'macos');
+    if (Platform.isLinux) return const DeviceHardwareInfo(platform: 'linux');
+    return const DeviceHardwareInfo(platform: 'unknown');
+  }
+
+  static Future<bool> isDeviceSilentOrDnd() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel.invokeMethod<bool>('isDeviceSilentOrDnd') ?? false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  static Future<bool> isIgnoringBatteryOptimizations() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel
+                .invokeMethod<bool>('isIgnoringBatteryOptimizations') ??
+            true;
+      } catch (_) {
+        return true;
+      }
+    }
+    return true;
+  }
+
+  static Future<bool> requestIgnoreBatteryOptimizations() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel
+                .invokeMethod<bool>('requestIgnoreBatteryOptimizations') ??
+            false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<bool> canRequestPackageInstalls() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel.invokeMethod<bool>('canRequestPackageInstalls') ??
+            false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<bool> requestInstallPackagesPermission() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel
+                .invokeMethod<bool>('requestInstallPackagesPermission') ??
+            false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<List<String>> getDeviceAbis() async {
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _channel.invokeMethod<List<dynamic>>('getDeviceAbis');
+        if (raw != null) return raw.map((e) => e.toString()).toList();
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  static Future<ApkInstallResult> installApk(String apkPath) async {
+    if (!Platform.isAndroid) {
+      return const ApkInstallResult(
+        ok: false,
+        error: 'APK installation is only supported on Android.',
+      );
+    }
+    try {
+      final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'installApk',
+        {'path': apkPath},
+      );
+      if (res == null) {
+        return const ApkInstallResult(
+          ok: false,
+          error: 'No response from Android package installer bridge.',
+        );
+      }
+      return ApkInstallResult(
+        ok: res['ok'] == true,
+        needsPermission: res['needsPermission'] == true,
+        error: (res['error'] ?? '').toString(),
+      );
+    } catch (e) {
+      return ApkInstallResult(
+        ok: false,
+        error: 'APK installer channel error: $e',
+      );
+    }
+  }
+
+  static Future<bool> startWakeWordService(String wakePhrase) async {
+    if (Platform.isAndroid) {
+      try {
+        return await _channel.invokeMethod<bool>(
+              'startWakeWordService',
+              {'wakePhrase': wakePhrase},
+            ) ??
+            false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<void> stopWakeWordService() async {
+    if (Platform.isAndroid) {
+      try {
+        await _channel.invokeMethod<bool>('stopWakeWordService');
+      } catch (_) {}
     }
   }
 }

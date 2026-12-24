@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
+import 'device_bridge.dart';
 import 'platform_updater.dart';
 
 enum UpdateCheckFrequency {
@@ -140,6 +141,7 @@ class AppUpdateInfo {
   final bool hasUpdate;
   final String assetDownloadUrl;
   final String assetFileName;
+  final int assetSizeBytes;
   final DateTime? publishedAt;
   final UpdateChannel channel;
   final UpdateSourceType source;
@@ -151,6 +153,7 @@ class AppUpdateInfo {
     required this.hasUpdate,
     this.assetDownloadUrl = '',
     this.assetFileName = '',
+    this.assetSizeBytes = 0,
     this.publishedAt,
     this.channel = UpdateChannel.stable,
     this.source = UpdateSourceType.githubReleases,
@@ -174,6 +177,20 @@ class ChangelogEntry {
 /// no user account required, and no central application server.
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
+    ChangelogEntry(
+      version: '5.1.0',
+      date: '2026-12-24',
+      highlights: [
+        'Added 4 interactive native Android Home-Screen Widgets (Today\'s Tasks with one-tap checkboxes & + quick-add, Today\'s Calendar Agenda, Research Focus live timer with Start/Pause, and Hard Lock Detox status with one-tap Start Lock) synced automatically with Koshira\'s local state.',
+        'Upgraded Kokoro Studio Voice (strict 2 voices: af_heart & am_michael, zero fallback) with NPU-first hardware execution provider priority (Pixel Tensor NNAPI, Snapdragon QNN/NNAPI, Windows Snapdragon X Elite QNN/DirectML, Apple CoreML, CPU last-resort), active backend diagnostics in Settings → Voice, tiny "hi" startup warmup, and parallel sentence-level streaming for Morning Briefings.',
+        'Added opt-in 100% on-device Hands-Free Wake Word ("Hey Koshira" + custom wake phrase) with offline-first local intent parsing across tasks, Focus/Research, Hard Lock Detox, next-task readouts & Morning Briefing, automatically yielding during phone calls and respecting Quiet Hours.',
+        'Added Frictionless Capture: Windows global hotkey (Ctrl+Shift+K) launching a native topmost floating Quick-Add popup without bringing the main window forward, plus one-tap Voice-to-Task Dump mic capture.',
+        'Upgraded Focus & Research Mode with Auto-Link to Hard Lock Detox, one-tap 5m/15m Adaptive Break chips, and 1-tap Session Reflections (Locked In / Okay / Distracted) tracking Peak Focus Hours.',
+        'Upgraded Morning Briefing 2.0 with 3 actionable chips (Start Top Task, Reschedule Overdue, Start Focus) and automatic silent/DND & Quiet-Hour audio suppression.',
+        'Fixed Android In-App Updater APK installation with REQUEST_INSTALL_PACKAGES, guided Install Unknown Apps permission flow + onResume re-check, FileProvider content:// URI grant, ABI-matched APK selection, and byte-size/ZIP integrity verification.',
+        'Added OEM Battery-Kill Guard in Settings (Pixel, Samsung, Xiaomi, OnePlus) and expanded One-Tap Local Snapshot JSON backup/restore covering tasks, Focus reflections, Hard Lock rules & voice/wake-word preferences.',
+      ],
+    ),
     ChangelogEntry(
       version: '5.0.0',
       date: '2026-12-24',
@@ -455,9 +472,12 @@ class UpdateService {
   }
 
   /// Selects the best GitHub Release asset matching the current OS & CPU arch.
-  static ({String url, String name}) pickPlatformAsset(
+  /// On Android, prefers an APK matching the device's primary ABI (e.g.
+  /// `arm64-v8a` or `armeabi-v7a`) and falls back to the universal `.apk`.
+  static ({String url, String name, int sizeBytes}) pickPlatformAsset(
     List<dynamic> rawAssets, {
     String? platformHint,
+    List<String> androidAbis = const [],
   }) {
     final hint = (platformHint ?? detectPlatformAssetHint()).toLowerCase();
     final assets = rawAssets
@@ -466,16 +486,43 @@ class UpdateService {
           (a) => (
             name: a['name'] as String? ?? '',
             url: a['browser_download_url'] as String? ?? '',
+            sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
           ),
         )
         .where((a) => a.name.isNotEmpty && a.url.isNotEmpty)
         .toList();
 
+    if (hint == 'android') {
+      final apks =
+          assets.where((a) => a.name.toLowerCase().endsWith('.apk')).toList();
+      if (apks.isEmpty) return (url: '', name: '', sizeBytes: 0);
+
+      // 1. Exact ABI match in priority order (e.g. arm64-v8a)
+      for (final abi in androidAbis) {
+        final abiLower = abi.toLowerCase();
+        for (final apk in apks) {
+          if (apk.name.toLowerCase().contains(abiLower)) {
+            return apk;
+          }
+        }
+      }
+      // 2. Universal APK (no arch suffix or explicitly labeled universal)
+      for (final apk in apks) {
+        final l = apk.name.toLowerCase();
+        if (l.contains('universal') ||
+            (!l.contains('armeabi') &&
+                !l.contains('x86') &&
+                !l.contains('arm64-v8a'))) {
+          return apk;
+        }
+      }
+      return apks.first;
+    }
+
     bool Function(String lower) matcher = switch (hint) {
       'windows-arm64' => (l) => l.contains('windows-arm64') && l.endsWith('.exe'),
       'windows-x64' => (l) => l.contains('windows-x64') && l.endsWith('.exe'),
       'linux-x64' => (l) => l.contains('ubuntu') && l.endsWith('.tar.gz'),
-      'android' => (l) => l.endsWith('.apk'),
       'macos' => (l) => l.contains('macos') && l.endsWith('.zip'),
       'ios' => (l) => l.endsWith('.ipa'),
       _ => (_) => false,
@@ -484,7 +531,7 @@ class UpdateService {
     for (final a in assets) {
       if (matcher(a.name.toLowerCase())) return a;
     }
-    return (url: '', name: '');
+    return (url: '', name: '', sizeBytes: 0);
   }
 
   /// Queries public GitHub Releases metadata only (version info & release assets).
@@ -524,7 +571,8 @@ class UpdateService {
           ? DateTime.tryParse(release['published_at'] as String)
           : null;
       final assets = release['assets'] as List<dynamic>? ?? const [];
-      final picked = pickPlatformAsset(assets);
+      final abis = await DeviceBridge.getDeviceAbis();
+      final picked = pickPlatformAsset(assets, androidAbis: abis);
 
       return AppUpdateInfo(
         latestVersion: tag,
@@ -533,6 +581,7 @@ class UpdateService {
         hasUpdate: isNewerVersion(tag, currentVersion),
         assetDownloadUrl: picked.url,
         assetFileName: picked.name,
+        assetSizeBytes: picked.sizeBytes,
         publishedAt: publishedAt,
         channel: channel,
         source: UpdateSourceType.githubReleases,
@@ -541,6 +590,12 @@ class UpdateService {
       return null;
     }
   }
+
+  static Future<DownloadVerifyResult> verifyApkFile(
+    String filePath, {
+    int expectedBytes = 0,
+  }) =>
+      verifyDownloadedApk(filePath, expectedBytes: expectedBytes);
 
   static Future<String?> downloadPlatformPackage({
     required AppUpdateInfo info,

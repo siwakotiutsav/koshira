@@ -1,4 +1,5 @@
 import '../models/models.dart';
+import 'device_bridge.dart';
 
 class KokoroSynthesisResult {
   final bool success;
@@ -29,6 +30,27 @@ class KokoroTtsService {
           ? maleSpeakerId
           : femaleSpeakerId;
 
+  static List<String> resolveExecutionProviderChain(DeviceHardwareInfo hw) =>
+      const ['cpu'];
+
+  static String formatBackendLabel(String provider) => switch (provider.toLowerCase()) {
+        'nnapi' => 'Backend: NPU (NNAPI)',
+        'qnn' => 'Backend: QNN',
+        'directml' => 'Backend: DirectML',
+        'coreml' => 'Backend: CoreML',
+        _ => 'Backend: CPU',
+      };
+
+  static List<String> splitIntoSentences(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return const [];
+    return cleaned
+        .split(RegExp(r'(?<=[.!?])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
   static const List<String> commonCues = [
     'Good morning.',
     'Focus session started.',
@@ -52,6 +74,8 @@ class KokoroTtsService {
   KokoroReadinessState get readiness => KokoroReadinessState.notInstalled;
   double get downloadProgress => 0.0;
   String get statusDetail => 'Studio Voice (Kokoro) is not supported on Web.';
+  String get activeBackend => 'cpu';
+  String get activeBackendLabel => 'Backend: CPU';
   bool get isEngineLoaded => false;
   bool get isDownloaded => false;
   int get cacheHitCount => 0;

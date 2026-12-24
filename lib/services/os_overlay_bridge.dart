@@ -19,26 +19,35 @@ class NativeOverlayPermissions {
   final bool overlayGranted;
   final bool detoxAccessGranted;
   final bool deviceAdminActive;
+  final bool installPackagesGranted;
+  final bool batteryUnrestricted;
 
   const NativeOverlayPermissions({
     this.overlayGranted = false,
     this.detoxAccessGranted = false,
     this.deviceAdminActive = false,
+    this.installPackagesGranted = false,
+    this.batteryUnrestricted = true,
   });
 }
 
 /// Cross-platform bridge to Koshira's native OS-level floating timer,
-/// Hard Lock Mode Allowlist blocker, and Android Device Admin anti-uninstall
-/// protection (`com.koshira.app/os_overlay`).
+/// Hard Lock Mode Allowlist blocker, Windows global Ctrl+Shift+K Quick-Add
+/// popup, and Android Device Admin anti-uninstall protection.
 class OsOverlayBridge {
   static const MethodChannel _channel =
       MethodChannel('com.koshira.app/os_overlay');
 
   static void Function(bool minimized)? _onWindowMinimizedChanged;
   static void Function(NativeOverlayPermissions perms)? _onPermissionsChanged;
+  static void Function(String rawTaskText)? _onQuickAddSubmitted;
+  static VoidCallback? _onQuickAddVoiceRequested;
 
   static void _ensureHandlerRegistered() {
-    if (_onWindowMinimizedChanged == null && _onPermissionsChanged == null) {
+    if (_onWindowMinimizedChanged == null &&
+        _onPermissionsChanged == null &&
+        _onQuickAddSubmitted == null &&
+        _onQuickAddVoiceRequested == null) {
       _channel.setMethodCallHandler(null);
       return;
     }
@@ -52,10 +61,35 @@ class OsOverlayBridge {
             overlayGranted: map['overlay'] == true,
             detoxAccessGranted: map['detoxAccess'] == true,
             deviceAdminActive: map['deviceAdmin'] == true,
+            installPackagesGranted: map['installPackages'] == true,
+            batteryUnrestricted: map['batteryUnrestricted'] != false,
           ),
         );
+      } else if (call.method == 'onQuickAddSubmitted' && call.arguments is String) {
+        _onQuickAddSubmitted?.call(call.arguments as String);
+      } else if (call.method == 'onQuickAddVoiceRequested') {
+        _onQuickAddVoiceRequested?.call();
       }
     });
+  }
+
+  static bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  static void setOnQuickAddCallbacks({
+    void Function(String rawTaskText)? onSubmitted,
+    VoidCallback? onVoiceRequested,
+  }) {
+    _onQuickAddSubmitted = onSubmitted;
+    _onQuickAddVoiceRequested = onVoiceRequested;
+    if (_isWindows) _ensureHandlerRegistered();
+  }
+
+  static Future<void> showWindowsQuickAddPopup() async {
+    if (!_isWindows) return;
+    try {
+      await _channel.invokeMethod<bool>('showQuickAddPopup');
+    } catch (_) {}
   }
 
   static void setOnWindowMinimizedChanged(

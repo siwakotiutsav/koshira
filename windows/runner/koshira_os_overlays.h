@@ -16,6 +16,10 @@ class KoshiraOsOverlays {
 
   void RegisterChannel(flutter::BinaryMessenger* messenger);
   void NotifyWindowMinimized(bool minimized);
+  void HandleHotKey(int hotkey_id);
+
+  void ShowQuickAddPopup();
+  void HideQuickAddPopup();
 
   void ShowOrUpdateFloatingTimer(const std::wstring& time_text,
                                  const std::wstring& label);
@@ -32,6 +36,10 @@ class KoshiraOsOverlays {
                                           LPARAM lparam);
   static LRESULT CALLBACK DetoxWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                                        LPARAM lparam);
+  static LRESULT CALLBACK QuickAddWndProc(HWND hwnd, UINT msg, WPARAM wparam,
+                                          LPARAM lparam);
+  static LRESULT CALLBACK QuickAddEditSubProc(HWND hwnd, UINT msg,
+                                              WPARAM wparam, LPARAM lparam);
 
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -39,6 +47,8 @@ class KoshiraOsOverlays {
 
   void PaintFloatingTimer(HWND hwnd);
   void PaintDetoxOverlay(HWND hwnd);
+  void PaintQuickAddPopup(HWND hwnd);
+  void SubmitQuickAddFromEdit();
   void RestoreMainWindow();
   void TerminateBlockedTarget();
 
@@ -48,6 +58,10 @@ class KoshiraOsOverlays {
   HWND main_hwnd_ = nullptr;
   HWND floating_hwnd_ = nullptr;
   HWND detox_hwnd_ = nullptr;
+  HWND quick_add_hwnd_ = nullptr;
+  HWND quick_add_edit_hwnd_ = nullptr;
+  WNDPROC orig_edit_proc_ = nullptr;
+  bool hotkey_registered_ = false;
 
   std::wstring timer_text_ = L"25:00";
   std::wstring timer_label_ = L"Research Mode";

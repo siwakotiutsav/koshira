@@ -511,6 +511,8 @@ class KoshiraVoiceSettings {
   final bool speakResearchAnnouncements; // Focus / Research Mode prompts (off by default)
   final bool speakDetoxMessages; // Detox Mode Messages (off by default)
   final String assistantName; // Default: "Koshira"
+  final bool wakeWordEnabled; // Opt-in on-device "Hey Koshira" listener (off by default)
+  final String wakePhrase; // Default: "Hey Koshira"
   final int speechPolicyVersion;
 
   const KoshiraVoiceSettings({
@@ -524,6 +526,8 @@ class KoshiraVoiceSettings {
     this.speakResearchAnnouncements = false,
     this.speakDetoxMessages = false,
     this.assistantName = 'Koshira',
+    this.wakeWordEnabled = false,
+    this.wakePhrase = 'Hey Koshira',
     this.speechPolicyVersion = currentSpeechPolicyVersion,
   });
 
@@ -555,6 +559,8 @@ class KoshiraVoiceSettings {
     bool? speakResearchAnnouncements,
     bool? speakDetoxMessages,
     String? assistantName,
+    bool? wakeWordEnabled,
+    String? wakePhrase,
     int? speechPolicyVersion,
   }) =>
       KoshiraVoiceSettings(
@@ -572,6 +578,8 @@ class KoshiraVoiceSettings {
             speakResearchAnnouncements ?? this.speakResearchAnnouncements,
         speakDetoxMessages: speakDetoxMessages ?? this.speakDetoxMessages,
         assistantName: assistantName ?? this.assistantName,
+        wakeWordEnabled: wakeWordEnabled ?? this.wakeWordEnabled,
+        wakePhrase: wakePhrase ?? this.wakePhrase,
         speechPolicyVersion: speechPolicyVersion ?? this.speechPolicyVersion,
       );
 
@@ -586,6 +594,8 @@ class KoshiraVoiceSettings {
         'speakResearchAnnouncements': speakResearchAnnouncements,
         'speakDetoxMessages': speakDetoxMessages,
         'assistantName': assistantName,
+        'wakeWordEnabled': wakeWordEnabled,
+        'wakePhrase': wakePhrase,
         'speechPolicyVersion': speechPolicyVersion,
       };
 
@@ -626,9 +636,25 @@ class KoshiraVoiceSettings {
       speakDetoxMessages:
           isQuietV2 ? (json['speakDetoxMessages'] as bool? ?? false) : false,
       assistantName: json['assistantName'] as String? ?? 'Koshira',
+      wakeWordEnabled: json['wakeWordEnabled'] as bool? ?? false,
+      wakePhrase: (json['wakePhrase'] as String?)?.trim().isNotEmpty == true
+          ? (json['wakePhrase'] as String).trim()
+          : 'Hey Koshira',
       speechPolicyVersion: currentSpeechPolicyVersion,
     );
   }
+}
+
+/// 1-tap end-of-session focus reflection saved to session history so Koshira
+/// can track peak focus hours over time.
+enum SessionReflection { lockedIn, okay, distracted }
+
+extension SessionReflectionX on SessionReflection {
+  String get label => switch (this) {
+        SessionReflection.lockedIn => 'Locked In',
+        SessionReflection.okay => 'Okay',
+        SessionReflection.distracted => 'Distracted',
+      };
 }
 
 class ResearchMilestone {
@@ -670,6 +696,7 @@ class ResearchSessionRecord {
   final int durationMinutes;
   final int durationSeconds;
   final int milestonesCompleted;
+  final SessionReflection? reflection;
   final DateTime completedAt;
 
   const ResearchSessionRecord({
@@ -679,8 +706,21 @@ class ResearchSessionRecord {
     required this.durationMinutes,
     int? durationSeconds,
     this.milestonesCompleted = 0,
+    this.reflection,
     required this.completedAt,
   }) : durationSeconds = durationSeconds ?? (durationMinutes * 60);
+
+  ResearchSessionRecord copyWith({SessionReflection? reflection}) =>
+      ResearchSessionRecord(
+        id: id,
+        projectName: projectName,
+        goal: goal,
+        durationMinutes: durationMinutes,
+        durationSeconds: durationSeconds,
+        milestonesCompleted: milestonesCompleted,
+        reflection: reflection ?? this.reflection,
+        completedAt: completedAt,
+      );
 
   String get formattedDuration {
     if (durationSeconds < 60) return '${durationSeconds}s';
@@ -696,12 +736,14 @@ class ResearchSessionRecord {
         'durationMinutes': durationMinutes,
         'durationSeconds': durationSeconds,
         'milestonesCompleted': milestonesCompleted,
+        'reflection': reflection?.name,
         'completedAt': completedAt.toIso8601String(),
       };
 
   factory ResearchSessionRecord.fromJson(Map<String, dynamic> json) {
     final mins = json['durationMinutes'] as int? ?? 0;
     final secs = json['durationSeconds'] as int? ?? (mins * 60);
+    final rawRef = json['reflection'] as String?;
     return ResearchSessionRecord(
       id: json['id'] as String,
       projectName: json['projectName'] as String? ?? 'Research Project',
@@ -709,6 +751,11 @@ class ResearchSessionRecord {
       durationMinutes: mins,
       durationSeconds: secs,
       milestonesCompleted: json['milestonesCompleted'] as int? ?? 0,
+      reflection: rawRef != null
+          ? SessionReflection.values
+              .where((r) => r.name == rawRef)
+              .firstOrNull
+          : null,
       completedAt: DateTime.parse(json['completedAt'] as String),
     );
   }
@@ -1175,12 +1222,14 @@ class FocusSettings {
   final int deepWorkMinutes; // 50 or 90
   final bool suppressNotifications;
   final bool enableBreakReminders;
+  final bool autoLinkDetox; // Automatically starts Hard Lock Detox for same duration
 
   const FocusSettings({
     this.mode = FocusModeType.pomodoro,
     this.deepWorkMinutes = 50,
     this.suppressNotifications = true,
     this.enableBreakReminders = true,
+    this.autoLinkDetox = false,
   });
 
   int get focusMinutes =>
@@ -1195,6 +1244,7 @@ class FocusSettings {
     int? deepWorkMinutes,
     bool? suppressNotifications,
     bool? enableBreakReminders,
+    bool? autoLinkDetox,
   }) =>
       FocusSettings(
         mode: mode ?? this.mode,
@@ -1202,6 +1252,7 @@ class FocusSettings {
         suppressNotifications:
             suppressNotifications ?? this.suppressNotifications,
         enableBreakReminders: enableBreakReminders ?? this.enableBreakReminders,
+        autoLinkDetox: autoLinkDetox ?? this.autoLinkDetox,
       );
 
   Map<String, dynamic> toJson() => {
@@ -1209,6 +1260,7 @@ class FocusSettings {
         'deepWorkMinutes': deepWorkMinutes,
         'suppressNotifications': suppressNotifications,
         'enableBreakReminders': enableBreakReminders,
+        'autoLinkDetox': autoLinkDetox,
       };
 
   factory FocusSettings.fromJson(Map<String, dynamic> json) => FocusSettings(
@@ -1219,6 +1271,7 @@ class FocusSettings {
         deepWorkMinutes: json['deepWorkMinutes'] as int? ?? 50,
         suppressNotifications: json['suppressNotifications'] as bool? ?? true,
         enableBreakReminders: json['enableBreakReminders'] as bool? ?? true,
+        autoLinkDetox: json['autoLinkDetox'] as bool? ?? false,
       );
 }
 
@@ -1230,6 +1283,7 @@ class FocusSessionRecord {
   final String? taskId;
   final String? taskTitle;
   final int tasksCompletedCount;
+  final SessionReflection? reflection;
   final DateTime completedAt;
 
   const FocusSessionRecord({
@@ -1240,8 +1294,22 @@ class FocusSessionRecord {
     this.taskId,
     this.taskTitle,
     this.tasksCompletedCount = 0,
+    this.reflection,
     required this.completedAt,
   }) : durationSeconds = durationSeconds ?? (durationMinutes * 60);
+
+  FocusSessionRecord copyWith({SessionReflection? reflection}) =>
+      FocusSessionRecord(
+        id: id,
+        mode: mode,
+        durationMinutes: durationMinutes,
+        durationSeconds: durationSeconds,
+        taskId: taskId,
+        taskTitle: taskTitle,
+        tasksCompletedCount: tasksCompletedCount,
+        reflection: reflection ?? this.reflection,
+        completedAt: completedAt,
+      );
 
   String get formattedDuration {
     if (durationSeconds < 60) return '${durationSeconds}s';
@@ -1258,12 +1326,14 @@ class FocusSessionRecord {
         'taskId': taskId,
         'taskTitle': taskTitle,
         'tasksCompletedCount': tasksCompletedCount,
+        'reflection': reflection?.name,
         'completedAt': completedAt.toIso8601String(),
       };
 
   factory FocusSessionRecord.fromJson(Map<String, dynamic> json) {
     final mins = json['durationMinutes'] as int? ?? 0;
     final secs = json['durationSeconds'] as int? ?? (mins * 60);
+    final rawRef = json['reflection'] as String?;
     return FocusSessionRecord(
       id: json['id'] as String,
       mode: FocusModeType.values.firstWhere(
@@ -1275,6 +1345,11 @@ class FocusSessionRecord {
       taskId: json['taskId'] as String?,
       taskTitle: json['taskTitle'] as String?,
       tasksCompletedCount: json['tasksCompletedCount'] as int? ?? 0,
+      reflection: rawRef != null
+          ? SessionReflection.values
+              .where((r) => r.name == rawRef)
+              .firstOrNull
+          : null,
       completedAt: DateTime.parse(json['completedAt'] as String),
     );
   }

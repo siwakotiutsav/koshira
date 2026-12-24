@@ -158,4 +158,44 @@ class MorningBriefingService {
     return '$temp$unit ${weather.condition} · ${todayEvents.length} meetings · '
         '$pendingCount pending${overdueCount > 0 ? ', $overdueCount overdue' : ''}';
   }
+
+  /// Morning Briefing 2.0: Determines whether automatic spoken audio readout
+  /// should be suppressed (device on Silent/DND, inside Quiet Hours when
+  /// Morning Briefing bypass is off, or outside the configured morning window).
+  /// When suppressed, Koshira still shows the clean text briefing card instead.
+  static ({bool suppress, String reason}) shouldSuppressBriefingAudio({
+    required DateTime now,
+    required MorningBriefingConfig config,
+    required QuietHoursConfig quietHours,
+    required bool deviceSilentOrDnd,
+    bool userExplicitlyPressedPlay = false,
+  }) {
+    if (userExplicitlyPressedPlay) {
+      return (suppress: false, reason: '');
+    }
+    if (deviceSilentOrDnd) {
+      return (
+        suppress: true,
+        reason: 'Audio skipped — device is in Silent or Do Not Disturb mode.',
+      );
+    }
+    if (quietHours.isQuietAt(now) && !quietHours.allowMorningBriefing) {
+      return (
+        suppress: true,
+        reason: 'Audio skipped — Quiet Hours are active.',
+      );
+    }
+    // Morning window: from wake-up time (minus 30m) up to 4 hours after briefing time
+    final nowMins = now.hour * 60 + now.minute;
+    final startWindow = ((config.wakeUpHour * 60 + config.wakeUpMinute) - 30).clamp(0, 1439);
+    final endWindow = ((config.briefingHour * 60 + config.briefingMinute) + 240).clamp(0, 1439);
+    if (nowMins < startWindow || nowMins > endWindow) {
+      return (
+        suppress: true,
+        reason:
+            'Audio skipped — outside your configured morning briefing window (${config.formattedWakeUpTime}–${config.formattedBriefingTime}).',
+      );
+    }
+    return (suppress: false, reason: '');
+  }
 }

@@ -10,6 +10,7 @@ enum ProductivityCommandIntent {
   rescheduleTask,
   prioritizeTask,
   queryOverdueTasks,
+  queryNextTask,
   // Calendar
   createCalendarEvent,
   moveCalendarEvent,
@@ -30,10 +31,11 @@ enum ProductivityCommandIntent {
   completeReminder,
   deleteReminder,
   manageReminders,
-  // Focus
+  // Focus & Detox Hard Lock
   createFocusSession,
   suggestDeepWorkBlocks,
   protectFocusTime,
+  startDetoxHardLock,
   // Research
   createResearchTask,
   planResearchMilestones,
@@ -89,13 +91,43 @@ class ProductivityCommandOutcome {
 /// Assistant**. Interprets productivity commands across Tasks, Calendar,
 /// Habits, Reminders, Focus Sessions, and Planning — never a generic chatbot.
 class ProductivityCommandParser {
+  /// Strips leading wake phrases like `"Hey Koshira,"` or a user's custom wake
+  /// phrase so hands-free commands parse identically to typed commands.
+  static String stripWakePhrase(
+    String raw, {
+    String customWakePhrase = 'Hey Koshira',
+  }) {
+    var out = raw.trim();
+    final custom = customWakePhrase.trim();
+    if (custom.isNotEmpty) {
+      final escaped = RegExp.escape(custom);
+      out = out
+          .replaceFirst(
+            RegExp('^$escaped[,:\\s-]*', caseSensitive: false),
+            '',
+          )
+          .trim();
+    }
+    out = out
+        .replaceFirst(
+          RegExp(
+            r'^(hey\s+)?(koshira|coshira|kashira|koshiro)[,:\s-]*',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
+    return out;
+  }
+
   static ParsedProductivityCommand parse(
     String raw, {
     DateTime? now,
+    String customWakePhrase = 'Hey Koshira',
   }) {
     final base = now ?? DateTime.now();
-    final trimmed = raw.trim();
-    final cleaned = trimmed.replaceAll(RegExp(r'[.?!]+$'), '').trim();
+    final stripped = stripWakePhrase(raw, customWakePhrase: customWakePhrase);
+    final cleaned = stripped.replaceAll(RegExp(r'[.?!]+$'), '').trim();
     final lower = cleaned.toLowerCase();
 
     if (lower.isEmpty) {
@@ -113,8 +145,9 @@ class ProductivityCommandParser {
         subject: cleaned,
       );
     }
-    if (RegExp(r'\breview\s+(my\s+)?day\b|\bdaily\s+review\b|\bmorning\s+briefing\b')
-        .hasMatch(lower)) {
+    if (RegExp(
+      r'\breview\s+(my\s+)?day\b|\bdaily\s+review\b|\b(read\s+)?(my\s+)?morning\s+briefing\b',
+    ).hasMatch(lower)) {
       return ParsedProductivityCommand(
         intent: ProductivityCommandIntent.reviewDay,
         rawText: raw,
@@ -223,7 +256,16 @@ class ProductivityCommandParser {
       );
     }
 
-    // 2. Focus Sessions & Deep Work
+    // 2. Focus Sessions, Research Mode & Detox / Hard Lock
+    if (RegExp(
+      r'\b(turn\s+on|enable|start|activate)\s+(my\s+)?(detox(\s+mode)?|hard\s+lock(\s+mode)?)\b',
+    ).hasMatch(lower)) {
+      return ParsedProductivityCommand(
+        intent: ProductivityCommandIntent.startDetoxHardLock,
+        rawText: raw,
+        durationMinutes: _extractMinutes(lower) ?? 45,
+      );
+    }
     if (RegExp(r'\bprotect\s+focus\b|\bblock\s+focus\s+time\b|\bsuppress\s+notifications\b')
         .hasMatch(lower)) {
       return ParsedProductivityCommand(
@@ -239,8 +281,9 @@ class ProductivityCommandParser {
         durationMinutes: _extractMinutes(lower) ?? 50,
       );
     }
-    if (RegExp(r'\b(start|create|schedule|generate)\s+(a\s+)?(focus|pomodoro)\s+(session|timer|block)\b')
-        .hasMatch(lower)) {
+    if (RegExp(
+      r'\b(start|create|schedule|generate|enable|turn\s+on)\s+(a\s+)?(focus|pomodoro|research)\s*(mode|session|timer|block)?\b',
+    ).hasMatch(lower)) {
       return ParsedProductivityCommand(
         intent: ProductivityCommandIntent.createFocusSession,
         rawText: raw,
@@ -248,7 +291,14 @@ class ProductivityCommandParser {
       );
     }
 
-    // 3. Queries: Overdue tasks & Calendar
+    // 3. Queries: Next Task, Overdue tasks & Calendar
+    if (RegExp(r"\bwhat('s|\s+is)\s+(my\s+)?next\s+(task|todo|to-do)\b|\bnext\s+task\b")
+        .hasMatch(lower)) {
+      return ParsedProductivityCommand(
+        intent: ProductivityCommandIntent.queryNextTask,
+        rawText: raw,
+      );
+    }
     if (RegExp(r'\boverdue\b').hasMatch(lower)) {
       return ParsedProductivityCommand(
         intent: ProductivityCommandIntent.queryOverdueTasks,
@@ -582,7 +632,13 @@ class ProductivityCommandParser {
       input.replaceFirst(pattern, '').trim();
 
   static int? _extractMinutes(String lower) {
-    final m = RegExp(r'\b(\d{2,3})\s*(min|mins|minute|minutes|m)\b')
+    final hrMatch = RegExp(r'\b(\d+(?:\.\d+)?)\s*(hour|hours|hr|hrs)\b')
+        .firstMatch(lower);
+    if (hrMatch != null) {
+      final hrs = double.tryParse(hrMatch.group(1)!);
+      if (hrs != null && hrs > 0) return (hrs * 60).round();
+    }
+    final m = RegExp(r'\b(\d{1,3})\s*(min|mins|minute|minutes|m)\b')
         .firstMatch(lower);
     if (m != null) return int.tryParse(m.group(1)!);
     return null;

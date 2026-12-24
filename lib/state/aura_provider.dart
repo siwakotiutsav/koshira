@@ -10,6 +10,7 @@ import '../services/calendar_sync_service.dart';
 import '../services/device_bridge.dart';
 import '../services/gemini_chat_service.dart';
 import '../services/google_cloud_sync_service.dart';
+import '../services/home_widget_bridge.dart';
 import '../services/ics_import_service.dart';
 import '../services/koshira_voice_service.dart';
 import '../services/morning_briefing_service.dart';
@@ -134,6 +135,11 @@ class AuraProvider extends ChangeNotifier {
   final List<ReminderItem> _suppressedDuringFocus = [];
   bool _breakReminderPending = false;
   String _breakReminderMessage = '';
+  String? _lastCompletedFocusSessionId;
+  String? _lastCompletedResearchSessionId;
+  SessionReflection? _lastSessionReflection;
+  String? _briefingAudioNotice;
+  String? _lastWakeWordFeedback;
 
   List<TodoListModel> get lists => List.unmodifiable(_lists);
   List<TodoItem> get todos => List.unmodifiable(_todos);
@@ -186,7 +192,12 @@ class AuraProvider extends ChangeNotifier {
   KokoroReadinessState get kokoroReadiness => voiceService.kokoroReadiness;
   double get kokoroDownloadProgress => voiceService.kokoroDownloadProgress;
   String get kokoroStatusDetail => voiceService.kokoroStatusDetail;
+  String get kokoroBackendLabel => voiceService.kokoroBackendLabel;
   bool get isKokoroDownloaded => voiceService.isKokoroDownloaded;
+  String? get briefingAudioNotice => _briefingAudioNotice;
+  String? get lastWakeWordFeedback => _lastWakeWordFeedback;
+  String? get lastCompletedFocusSessionId => _lastCompletedFocusSessionId;
+  SessionReflection? get lastSessionReflection => _lastSessionReflection;
   bool get isListeningVoice => _isListeningVoice;
   String get voiceStatusMessage => _voiceStatusMessage;
   VoicePipelineStage _voicePipelineStage = VoicePipelineStage.idle;
@@ -270,6 +281,49 @@ class AuraProvider extends ChangeNotifier {
   String get breakReminderMessage => _breakReminderMessage;
   AiFocusRecommendation get aiFocusRecommendation =>
       AiAssistantService.recommendFocusSession(todos: _todos, events: _events);
+
+  /// Top priority open task for Morning Briefing 2.0 ("Start Top Task") and
+  /// hands-free "What's my next task?" voice readouts.
+  TodoItem? get topOpenTask {
+    final open = _todos.where((t) => !t.isCompleted).toList()
+      ..sort(_compareTodos);
+    return open.isEmpty ? null : open.first;
+  }
+
+  /// Overdue incomplete tasks (due before midnight today).
+  List<TodoItem> get overdueTodos {
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    return _todos
+        .where(
+          (t) =>
+              !t.isCompleted &&
+              t.dueDate != null &&
+              t.dueDate!.isBefore(startOfToday),
+        )
+        .toList();
+  }
+
+  /// Computes peak focus hours from saved "Locked In" session reflections.
+  String get peakFocusHoursSummary {
+    final lockedHours = <int, int>{};
+    for (final rec in _focusHistory) {
+      if (rec.reflection == SessionReflection.lockedIn) {
+        final h = rec.completedAt.hour;
+        lockedHours[h] = (lockedHours[h] ?? 0) + 1;
+      }
+    }
+    if (lockedHours.isEmpty) {
+      return 'Rate sessions after completion to discover your peak focus hours.';
+    }
+    final best = lockedHours.entries.reduce((a, b) => a.value >= b.value ? a : b);
+    final h12 = best.key % 12 == 0 ? 12 : best.key % 12;
+    final ap = best.key >= 12 ? 'PM' : 'AM';
+    final nextH = (best.key + 1) % 24;
+    final nextH12 = nextH % 12 == 0 ? 12 : nextH % 12;
+    final nextAp = nextH >= 12 ? 'PM' : 'AM';
+    return 'Peak focus window: $h12 $ap – $nextH12 $nextAp (${best.value} Locked In ${best.value == 1 ? 'session' : 'sessions'})';
+  }
 
   TodoItem? get focusedTask {
     if (_focusedTaskId == null) return null;
@@ -356,6 +410,71 @@ class AuraProvider extends ChangeNotifier {
   AuraProvider() {
     voiceService.onStateChanged = notifyListeners;
     OsOverlayBridge.setOnWindowMinimizedChanged(_handleOsBackgroundChanged);
+    OsOverlayBridge.setOnQuickAddCallbacks(
+      onSubmitted: (raw) => unawaited(_handleGlobalQuickAdd(raw)),
+      onVoiceRequested: () => unawaited(captureVoiceToTaskDump()),
+    );
+    DeviceBridge.setOnWakeWordUtterance(
+      (utterance) => unawaited(handleWakeWordUtterance(utterance)),
+    );
+  }
+
+  Future<void> _handleGlobalQuickAdd(String raw) async {
+    final clean = raw.trim();
+    if (clean.isEmpty) return;
+    await addQuickTask(clean);
+  }
+
+  Future<TodoItem?> captureVoiceToTaskDump({String? fallbackListId}) async {
+    final hasMic = await DeviceBridge.hasMicrophonePermission();
+    if (!hasMic) {
+      final ok = await requestVoiceAndSpeechPermissions();
+      if (!ok) return null;
+    }
+    final spoken = await DeviceBridge.listenOnce(
+      prompt: 'Speak your task (e.g., Finish NGC 253 plot tomorrow at 2 PM !high)',
+    );
+    if (spoken == null || spoken.trim().isEmpty) return null;
+    return addQuickTask(spoken.trim(), fallbackListId: fallbackListId);
+  }
+
+  Future<void> syncHomeWidgets() async {
+    if (_isHydrating || !_isLoaded) return;
+    await HomeWidgetBridge.syncState(
+      myDayTodos: myDayTodos,
+      todayEvents: todayEvents,
+      focusLabel: _activeResearchOverlayLabel,
+      focusTimeText: _formatTimerMMSS(_focusRemainingSeconds),
+      focusRunning: _isFocusRunning,
+      detox: _detoxMode,
+      isHardLocked: isDetoxHardLocked,
+    );
+  }
+
+  Future<void> processWidgetAction(WidgetActionEvent evt) async {
+    switch (evt.type) {
+      case 'complete_todo':
+        if (evt.value.isNotEmpty) {
+          final match = _todos.where((t) => t.id == evt.value);
+          if (match.isNotEmpty && !match.first.isCompleted) {
+            await toggleTodoCompleted(evt.value);
+          }
+        }
+      case 'toggle_focus':
+        toggleFocusTimer();
+      case 'start_detox':
+        if (_detoxMode.status != DetoxStatus.active) {
+          await startDetoxSession();
+        }
+    }
+    unawaited(syncHomeWidgets());
+  }
+
+  Future<void> _replayPendingWidgetActions() async {
+    final pending = await HomeWidgetBridge.consumePendingActions();
+    for (final evt in pending) {
+      await processWidgetAction(evt);
+    }
   }
 
   Future<void> initialize({
@@ -408,6 +527,11 @@ class AuraProvider extends ChangeNotifier {
     // Preload & warm up on-demand Kokoro Studio Voice in its persistent isolate
     // when installed & selected so playback is instant with zero cold-start delay.
     unawaited(_syncKokoroPreload());
+    unawaited(_replayPendingWidgetActions());
+    unawaited(syncHomeWidgets());
+    if (_voicePrefs.wakeWordEnabled) {
+      unawaited(DeviceBridge.startWakeWordService(_voicePrefs.wakePhrase));
+    }
   }
 
   Future<void> _syncKokoroPreload() async {
@@ -481,6 +605,7 @@ class AuraProvider extends ChangeNotifier {
         _syncFocusRemainingFromWallClock();
       }
       unawaited(_syncKokoroPreload());
+      unawaited(_replayPendingWidgetActions());
     }
     notifyListeners();
   }
@@ -1290,7 +1415,7 @@ class AuraProvider extends ChangeNotifier {
     if (showBriefing && (alarm?.showMorningBriefing ?? true)) {
       await sendMorningBriefingNotificationNow();
       if (_voicePrefs.speakMorningBriefing) {
-        unawaited(speakMorningBriefing());
+        unawaited(speakMorningBriefing(userExplicitlyPressedPlay: false));
       }
     }
   }
@@ -1394,8 +1519,122 @@ class AuraProvider extends ChangeNotifier {
 
   Future<void> previewVoice() => voiceService.preview(_voicePrefs);
 
-  Future<void> speakMorningBriefing() =>
-      speakText(currentBriefingText, sourceTag: 'morning_briefing');
+  /// Morning Briefing 2.0: automatically suppresses audio readout when device
+  /// is on Silent/DND or outside the configured morning/quiet window unless
+  /// the user explicitly pressed the Play button.
+  Future<void> speakMorningBriefing({
+    bool userExplicitlyPressedPlay = true,
+    bool? deviceSilentOverride,
+    DateTime? nowOverride,
+  }) async {
+    final isSilent =
+        deviceSilentOverride ?? await DeviceBridge.isDeviceSilentOrDnd();
+    final check = MorningBriefingService.shouldSuppressBriefingAudio(
+      now: nowOverride ?? DateTime.now(),
+      config: _briefingConfig,
+      quietHours: _quietHours,
+      deviceSilentOrDnd: isSilent,
+      userExplicitlyPressedPlay: userExplicitlyPressedPlay,
+    );
+    if (check.suppress) {
+      _briefingAudioNotice = check.reason;
+      notifyListeners();
+      return;
+    }
+    _briefingAudioNotice = null;
+    notifyListeners();
+    await speakText(currentBriefingText, sourceTag: 'morning_briefing');
+  }
+
+  /// Morning Briefing 2.0 actionable chip: reschedules all overdue tasks to today.
+  Future<int> rescheduleOverdueTasksToToday() async {
+    final overdue = overdueTodos;
+    if (overdue.isEmpty) return 0;
+    final now = DateTime.now();
+    final todayDue = DateTime(now.year, now.month, now.day, 17, 0);
+    for (final t in overdue) {
+      final idx = _todos.indexWhere((x) => x.id == t.id);
+      if (idx != -1) {
+        _todos[idx] = _todos[idx].copyWith(dueDate: todayDue, inMyDay: true);
+      }
+    }
+    _refreshSmartReminders();
+    notifyListeners();
+    await _persistTodos();
+    return overdue.length;
+  }
+
+  /// Opt-in 100% on-device Hands-Free Wake Word ("Hey Koshira") toggle.
+  Future<bool> setWakeWordEnabled(bool enabled) async {
+    if (enabled) {
+      final hasMic = await DeviceBridge.hasMicrophonePermission();
+      if (!hasMic) {
+        final granted = await requestVoiceAndSpeechPermissions();
+        if (!granted) {
+          _lastWakeWordFeedback =
+              'Microphone permission denied — Wake Word remains off.';
+          notifyListeners();
+          return false;
+        }
+      }
+      await updateVoicePrefs(_voicePrefs.copyWith(wakeWordEnabled: true));
+      await DeviceBridge.startWakeWordService(_voicePrefs.wakePhrase);
+      _lastWakeWordFeedback =
+          'Listening on-device for "${_voicePrefs.wakePhrase}"';
+      notifyListeners();
+      return true;
+    } else {
+      await updateVoicePrefs(_voicePrefs.copyWith(wakeWordEnabled: false));
+      await DeviceBridge.stopWakeWordService();
+      _lastWakeWordFeedback = 'Hands-free wake word disabled.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> setWakePhrase(String phrase) async {
+    final clean = phrase.trim().isEmpty ? 'Hey Koshira' : phrase.trim();
+    await updateVoicePrefs(_voicePrefs.copyWith(wakePhrase: clean));
+    if (_voicePrefs.wakeWordEnabled) {
+      await DeviceBridge.startWakeWordService(clean);
+    }
+  }
+
+  /// Zero-latency wake-word pipeline:
+  /// Wake phrase -> local intent parser -> execute action -> instant Kokoro confirmation
+  /// (automatically respects Quiet Hours and device silent/DND mode).
+  Future<ProductivityCommandOutcome?> handleWakeWordUtterance(
+    String rawUtterance, {
+    bool? deviceSilentOverride,
+    DateTime? nowOverride,
+  }) async {
+    final stripped = ProductivityCommandParser.stripWakePhrase(
+      rawUtterance,
+      customWakePhrase: _voicePrefs.wakePhrase,
+    );
+    if (stripped.isEmpty) {
+      // User said only "Hey Koshira" -> capture follow-up spoken command
+      final followUp = await DeviceBridge.listenOnce(
+        prompt: 'Listening for your Koshira command...',
+      );
+      if (followUp == null || followUp.trim().isEmpty) return null;
+      return handleWakeWordUtterance(
+        followUp,
+        deviceSilentOverride: deviceSilentOverride,
+        nowOverride: nowOverride,
+      );
+    }
+    final isSilent =
+        deviceSilentOverride ?? await DeviceBridge.isDeviceSilentOrDnd();
+    final isQuiet = _quietHours.isQuietAt(nowOverride ?? DateTime.now());
+    final outcome = await executeProductivityCommand(
+      rawUtterance,
+      speakOutcome: !isSilent && !isQuiet,
+    );
+    _lastWakeWordFeedback = 'Heard "$stripped" → ${outcome.summary}';
+    notifyListeners();
+    return outcome;
+  }
 
   Future<void> speakReminder(ReminderItem rem) => speakText(
         '${rem.type.label}: ${rem.title}. ${rem.body}',
@@ -1635,6 +1874,14 @@ class AuraProvider extends ChangeNotifier {
     );
     notifyListeners();
     await _storage.saveResearchMode(_researchMode.toJson());
+    // Smarter Focus: Auto-Link to Hard Lock Detox for the exact same duration
+    if (_focusSettings.autoLinkDetox && _detoxMode.status != DetoxStatus.active) {
+      await startDetoxSession(
+        durationMinutes: minutes,
+        focusGoal: targetTask?.title ?? _researchMode.currentGoal,
+      );
+    }
+    unawaited(syncHomeWidgets());
     unawaited(
       announceResearchSession(
         'Research session started for ${_researchMode.currentProject}. Goal: ${_researchMode.currentGoal}.',
@@ -1745,6 +1992,7 @@ class AuraProvider extends ChangeNotifier {
       hardLockActive: isDetoxHardLocked,
       goal: _detoxMode.currentFocusGoal,
     );
+    unawaited(syncHomeWidgets());
   }
 
   Future<void> triggerDetoxBlockOverlay(String targetName) async {
@@ -2088,7 +2336,10 @@ class AuraProvider extends ChangeNotifier {
   }) async {
     final effectiveInput = rawText.trim();
 
-    final cmd = ProductivityCommandParser.parse(effectiveInput);
+    final cmd = ProductivityCommandParser.parse(
+      effectiveInput,
+      customWakePhrase: _voicePrefs.wakePhrase,
+    );
     String summary = '';
     String category = 'Assistant';
     bool ok = true;
@@ -2200,6 +2451,25 @@ class AuraProvider extends ChangeNotifier {
           summary =
               'You have ${overdue.length} overdue ${overdue.length == 1 ? 'task' : 'tasks'}:\n$lines';
         }
+
+      case ProductivityCommandIntent.queryNextTask:
+        category = 'Tasks';
+        final next = topOpenTask;
+        if (next == null) {
+          summary = 'You have no pending tasks right now.';
+        } else {
+          final due = next.dueDate != null
+              ? ' (due ${DateFormat('EEE, MMM d h:mm a').format(next.dueDate!)})'
+              : '';
+          summary = 'Your next task is "${next.title}"$due.';
+        }
+
+      case ProductivityCommandIntent.startDetoxHardLock:
+        category = 'Detox';
+        final mins = (cmd.durationMinutes ?? _detoxMode.configuredMinutes)
+            .clamp(5, 480);
+        await startDetoxSession(durationMinutes: mins);
+        summary = 'Hard Lock Detox Mode started for $mins minutes.';
 
       case ProductivityCommandIntent.createCalendarEvent:
         category = 'Calendar';
@@ -2855,10 +3125,13 @@ class AuraProvider extends ChangeNotifier {
         _focusSecondsToday += actualSeconds;
         _focusMinutesToday = _focusSecondsToday ~/ 60;
         final activeTask = focusedTask;
+        final focusRecordId = _uuid.v4();
+        _lastCompletedFocusSessionId = focusRecordId;
+        _lastSessionReflection = null;
         _focusHistory.insert(
           0,
           FocusSessionRecord(
-            id: _uuid.v4(),
+            id: focusRecordId,
             mode: _focusSettings.mode,
             durationMinutes: actualMinutes,
             durationSeconds: actualSeconds,
@@ -2872,12 +3145,14 @@ class AuraProvider extends ChangeNotifier {
           _focusHistory = _focusHistory.take(20).toList();
         }
         if (_isActiveSessionResearch) {
+          final resId = _uuid.v4();
+          _lastCompletedResearchSessionId = resId;
           final nextResearchHistory =
               List<ResearchSessionRecord>.from(_researchMode.history)
                 ..insert(
                   0,
                   ResearchSessionRecord(
-                    id: _uuid.v4(),
+                    id: resId,
                     projectName: _researchMode.currentProject,
                     goal: _researchMode.currentGoal,
                     durationMinutes: actualMinutes,
@@ -2954,6 +3229,44 @@ class AuraProvider extends ChangeNotifier {
 
   void dismissBreakReminder() {
     _breakReminderPending = false;
+    notifyListeners();
+  }
+
+  /// Adaptive Break Suggestion: starts a 5m or 15m break immediately.
+  void startAdaptiveBreak(int minutes) {
+    _breakReminderPending = false;
+    setFocusPhase(
+      minutes >= 15 ? FocusPhase.longBreak : FocusPhase.shortBreak,
+      customMinutes: minutes,
+    );
+    toggleFocusTimer();
+  }
+
+  /// 1-Tap Session Reflection (`Locked In` / `Okay` / `Distracted`) saved to
+  /// history so Koshira can track peak focus hours over time.
+  Future<void> recordLastSessionReflection(SessionReflection reflection) async {
+    _lastSessionReflection = reflection;
+    if (_lastCompletedFocusSessionId != null) {
+      final idx =
+          _focusHistory.indexWhere((h) => h.id == _lastCompletedFocusSessionId);
+      if (idx != -1) {
+        _focusHistory[idx] = _focusHistory[idx].copyWith(reflection: reflection);
+        await _storage.saveFocusHistory(
+          _focusHistory.map((h) => h.toJson()).toList(),
+        );
+      }
+    }
+    if (_lastCompletedResearchSessionId != null) {
+      final nextHistory = _researchMode.history
+          .map(
+            (r) => r.id == _lastCompletedResearchSessionId
+                ? r.copyWith(reflection: reflection)
+                : r,
+          )
+          .toList();
+      _researchMode = _researchMode.copyWith(history: nextHistory);
+      await _storage.saveResearchMode(_researchMode.toJson());
+    }
     notifyListeners();
   }
 
@@ -3047,11 +3360,13 @@ class AuraProvider extends ChangeNotifier {
 
   Future<void> _persistTodos() async {
     await _storage.saveTodos(_todos.map((t) => t.toJson()).toList());
+    unawaited(syncHomeWidgets());
     _scheduleCloudPush();
   }
 
   Future<void> _persistEvents() async {
     await _storage.saveEvents(_events.map((e) => e.toJson()).toList());
+    unawaited(syncHomeWidgets());
     _scheduleCloudPush();
   }
 
@@ -4250,15 +4565,23 @@ class AuraProvider extends ChangeNotifier {
     }
   }
 
-  /// Exports the user's entire local-first Koshira workspace as formatted JSON
-  /// so backups can be saved in any user-selected storage provider without any
-  /// developer-controlled server.
+  /// One-Tap Local Snapshot: exports the entire local-first Koshira workspace
+  /// including tasks, calendar, Focus/Research history (with reflections),
+  /// Detox Hard Lock rules/schedule, and voice/wake-word preferences as JSON.
   String exportLocalBackupJson() {
-    final snapshot = _buildLocalSnapshot();
-    return const JsonEncoder.withIndent('  ').convert(snapshot.toJson());
+    final snapshot = _buildLocalSnapshot().toJson();
+    snapshot['koshiraSnapshotVersion'] = 2;
+    snapshot['focusSettings'] = _focusSettings.toJson();
+    snapshot['focusHistory'] = _focusHistory.map((h) => h.toJson()).toList();
+    snapshot['researchMode'] = _researchMode.toJson();
+    snapshot['detoxMode'] = _detoxMode.toJson();
+    snapshot['voicePrefs'] = _voicePrefs.toJson();
+    snapshot['quietHours'] = _quietHours.toJson();
+    return const JsonEncoder.withIndent('  ').convert(snapshot);
   }
 
-  /// Imports and merges a user-supplied JSON backup into the local workspace.
+  /// Imports and merges a user-supplied JSON snapshot into the local workspace
+  /// (preserving tasks, Focus reflections, Detox Hard Lock rules & voice prefs).
   Future<bool> importLocalBackupJson(String rawJson) async {
     try {
       final decoded = jsonDecode(rawJson);
@@ -4269,6 +4592,48 @@ class AuraProvider extends ChangeNotifier {
         remote: incoming,
       );
       await _applyMergedSnapshot(merged);
+
+      if (decoded['focusSettings'] is Map<String, dynamic>) {
+        _focusSettings =
+            FocusSettings.fromJson(decoded['focusSettings'] as Map<String, dynamic>);
+        await _storage.saveFocusSettings(_focusSettings.toJson());
+      }
+      if (decoded['focusHistory'] is List) {
+        _focusHistory = (decoded['focusHistory'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(FocusSessionRecord.fromJson)
+            .toList();
+        await _storage.saveFocusHistory(
+          _focusHistory.map((h) => h.toJson()).toList(),
+        );
+      }
+      if (decoded['researchMode'] is Map<String, dynamic>) {
+        _researchMode = ResearchModeState.fromJson(
+          decoded['researchMode'] as Map<String, dynamic>,
+        );
+        await _storage.saveResearchMode(_researchMode.toJson());
+      }
+      if (decoded['detoxMode'] is Map<String, dynamic> && !isDetoxHardLocked) {
+        _detoxMode = DetoxModeState.fromJson(
+          decoded['detoxMode'] as Map<String, dynamic>,
+        );
+        await _storage.saveDetoxMode(_detoxMode.toJson());
+        await _syncNativeDetoxState();
+      }
+      if (decoded['voicePrefs'] is Map<String, dynamic>) {
+        _voicePrefs = KoshiraVoiceSettings.fromJson(
+          decoded['voicePrefs'] as Map<String, dynamic>,
+        );
+        await _storage.saveKoshiraVoice(_voicePrefs.toJson());
+      }
+      if (decoded['quietHours'] is Map<String, dynamic>) {
+        _quietHours = QuietHoursConfig.fromJson(
+          decoded['quietHours'] as Map<String, dynamic>,
+        );
+        await _storage.saveQuietHours(_quietHours.toJson());
+      }
+
+      unawaited(syncHomeWidgets());
       notifyListeners();
       return true;
     } catch (_) {
@@ -4297,6 +4662,11 @@ class AuraProvider extends ChangeNotifier {
     _detoxTimer?.cancel();
     _cloudSyncDebounce?.cancel();
     OsOverlayBridge.setOnWindowMinimizedChanged(null);
+    OsOverlayBridge.setOnQuickAddCallbacks(
+      onSubmitted: null,
+      onVoiceRequested: null,
+    );
+    DeviceBridge.setOnWakeWordUtterance(null);
     unawaited(OsOverlayBridge.hideFloatingTimer());
     voiceService.onStateChanged = null;
     unawaited(voiceService.dispose());

@@ -68,6 +68,7 @@ class SpeechManager {
   KokoroReadinessState get kokoroReadiness => kokoro.readiness;
   double get kokoroDownloadProgress => kokoro.downloadProgress;
   String get kokoroStatusDetail => kokoro.statusDetail;
+  String get kokoroBackendLabel => kokoro.activeBackendLabel;
 
   static const _femaleNames = [
     'aria',
@@ -389,44 +390,65 @@ class SpeechManager {
     }
   }
 
-  /// Speaks strictly with Kokoro Studio Voice (`af_heart` or `am_michael`).
-  /// NEVER falls back to `flutter_tts` or OS voice under any circumstance.
+  /// Speaks strictly with Kokoro Studio Voice (`af_heart` or `am_michael`)
+  /// using parallel sentence-level streaming for multi-sentence text (e.g.,
+  /// Morning Briefings): plays sentence `i` immediately while sentence `i+1`
+  /// synthesizes in parallel. NEVER falls back to `flutter_tts` or OS voice.
   Future<void> _speakWithKokoroOnly(SpeechRequest req, int myGen) async {
     final voiceType = req.settings.voiceType;
     _activeVoiceLabel = voiceType.label;
     _lastUsedEngine = 'Kokoro Studio (${voiceType.label})';
-    _lastDiagnostic = 'Synthesizing with Kokoro (${voiceType.label})...';
+    _lastDiagnostic = 'Synthesizing with Kokoro (${kokoro.activeBackendLabel})...';
     onStateChanged?.call();
 
     // Map flutter_tts speechRate (0.35..0.65, default 0.48) -> Kokoro speed (~0.8..1.3, default 1.0)
     final kokoroSpeed = (req.settings.speechRate / 0.48).clamp(0.75, 1.35);
-    final res = await kokoro.synthesizeToWav(
-      text: req.text,
+    final sentences = KokoroTtsService.splitIntoSentences(req.text);
+    if (sentences.isEmpty) return;
+
+    Future<KokoroSynthesisResult> nextFuture = kokoro.synthesizeToWav(
+      text: sentences.first,
       voiceType: voiceType,
       speed: kokoroSpeed,
     );
 
-    if (_generation != myGen) return;
+    for (int i = 0; i < sentences.length; i++) {
+      final res = await nextFuture;
+      if (_generation != myGen) return;
 
-    if (res.success && res.wavPath != null) {
+      if (!res.success || res.wavPath == null) {
+        // NO SILENT FALLBACK: surface clear error so user can download or retry Kokoro
+        _lastError = SpeechErrorState(
+          message: res.error ??
+              'Kokoro Studio Voice could not speak. Tap Retry or download the Studio Voice pack in Settings → Voice.',
+          failedText: req.text,
+          voiceType: voiceType,
+          occurredAt: DateTime.now(),
+        );
+        _lastDiagnostic = _lastError!.message;
+        onStateChanged?.call();
+        return;
+      }
+
+      // Kick off synthesis of sentence i+1 in parallel while sentence i plays!
+      if (i + 1 < sentences.length) {
+        nextFuture = kokoro.synthesizeToWav(
+          text: sentences[i + 1],
+          voiceType: voiceType,
+          speed: kokoroSpeed,
+        );
+      }
+
+      final streamNote = sentences.length > 1
+          ? ' · Stream ${i + 1}/${sentences.length}'
+          : '';
       _lastDiagnostic = res.fromCache
-          ? 'Kokoro Studio (${voiceType.label}) · Instant cache hit (${res.synthesisMs}ms)'
-          : 'Kokoro Studio (${voiceType.label}) · Synthesized in ${res.synthesisMs}ms';
+          ? 'Kokoro (${kokoro.activeBackendLabel}) · Instant cache (${res.synthesisMs}ms)$streamNote'
+          : 'Kokoro (${kokoro.activeBackendLabel}) · ${res.synthesisMs}ms$streamNote';
       onStateChanged?.call();
       await DeviceBridge.playWavFile(res.wavPath!);
-      return;
+      if (_generation != myGen) return;
     }
-
-    // NO SILENT FALLBACK: surface clear error so user can download or retry Kokoro
-    _lastError = SpeechErrorState(
-      message: res.error ??
-          'Kokoro Studio Voice could not speak. Tap Retry or download the Studio Voice pack in Settings → Voice.',
-      failedText: req.text,
-      voiceType: voiceType,
-      occurredAt: DateTime.now(),
-    );
-    _lastDiagnostic = _lastError!.message;
-    onStateChanged?.call();
   }
 
   Future<void> _speakWithDeviceVoice(SpeechRequest req, int myGen) async {

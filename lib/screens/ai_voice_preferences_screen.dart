@@ -574,6 +574,15 @@ class VoicePreferencesScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
+                          provider.kokoroBackendLabel,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: aura.primaryAccent,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
                           provider.voiceService.lastDiagnostic,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
@@ -591,6 +600,46 @@ class VoicePreferencesScreen extends StatelessWidget {
                     onChanged: (v) =>
                         provider.updateVoicePrefs(vp.copyWith(speechRate: v)),
                   ),
+                  const Divider(),
+                  Text(
+                    'Hands-Free Wake Word (100% On-Device · Opt-In)',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: vp.wakeWordEnabled,
+                    onChanged: (v) => provider.setWakeWordEnabled(v),
+                    title: Text('Enable "${vp.wakePhrase}" Wake Word'),
+                    subtitle: const Text(
+                      'Offline-first local command pipeline (add task, complete task, start focus/detox, next task, briefing). Shows a transparent notification on Android, yields to phone calls & respects Quiet Hours.',
+                    ),
+                  ),
+                  TextFormField(
+                    key: const ValueKey('wake_phrase_input'),
+                    initialValue: vp.wakePhrase,
+                    decoration: const InputDecoration(
+                      labelText: 'Custom Wake Phrase',
+                      hintText: 'Hey Koshira',
+                      isDense: true,
+                    ),
+                    onFieldSubmitted: provider.setWakePhrase,
+                    onChanged: (v) {
+                      if (v.trim().length >= 3) {
+                        provider.setWakePhrase(v);
+                      }
+                    },
+                  ),
+                  if (provider.lastWakeWordFeedback != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      provider.lastWakeWordFeedback!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: aura.primaryAccent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ],
                   const Divider(),
                   Text(
                     'What Koshira Is Allowed to Speak (All Off by Default · Auto-Stops on Minimize)',

@@ -5,7 +5,7 @@
   #define Arch "x64"
 #endif
 #ifndef AppVersion
-  #define AppVersion "5.0.0"
+  #define AppVersion "5.1.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\build\windows\x64\runner\Release"

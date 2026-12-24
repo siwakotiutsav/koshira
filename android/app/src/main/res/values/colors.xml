@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#4C1D95</color>
+    <color name="koshira_widget_bg">#F8F5FF</color>
+    <color name="koshira_widget_surface">#FFFFFF</color>
+    <color name="koshira_widget_border">#DDD6FE</color>
+    <color name="koshira_widget_primary">#6D28D9</color>
+    <color name="koshira_widget_accent">#9333EA</color>
+    <color name="koshira_widget_text">#1E1B4B</color>
+    <color name="koshira_widget_subtext">#5B537A</color>
+    <color name="koshira_widget_button_text">#FFFFFF</color>
 </resources>

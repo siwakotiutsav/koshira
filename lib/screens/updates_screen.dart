@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../config/app_config.dart';
+import '../services/device_bridge.dart';
 import '../services/update_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
@@ -20,10 +21,58 @@ class UpdatesScreen extends StatefulWidget {
   State<UpdatesScreen> createState() => _UpdatesScreenState();
 }
 
-class _UpdatesScreenState extends State<UpdatesScreen> {
+class _UpdatesScreenState extends State<UpdatesScreen>
+    with WidgetsBindingObserver {
   bool _downloading = false;
   double _downloadProgress = 0.0;
   String? _statusNote;
+  String? _pendingApkInstallPath;
+  bool _waitingForInstallPermission = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _waitingForInstallPermission &&
+        _pendingApkInstallPath != null) {
+      _waitingForInstallPermission = false;
+      _retryPendingAndroidApkInstall();
+    }
+  }
+
+  Future<void> _retryPendingAndroidApkInstall() async {
+    final path = _pendingApkInstallPath;
+    if (path == null) return;
+    final allowed = await DeviceBridge.canRequestPackageInstalls();
+    if (!mounted) return;
+    if (!allowed) {
+      setState(
+        () => _statusNote =
+            'Permission "Install unknown apps" is still disabled. Enable it in Android Settings to install the downloaded update.',
+      );
+      return;
+    }
+    setState(() => _statusNote = 'Permission granted! Launching Android installer...');
+    final res = await DeviceBridge.installApk(path);
+    if (!mounted) return;
+    if (!res.ok) {
+      setState(() => _statusNote = 'APK installation failed: ${res.error}');
+    } else {
+      _pendingApkInstallPath = null;
+      setState(() => _statusNote = 'Android installer opened cleanly.');
+    }
+  }
 
   Future<void> _handleCheckNow(AuraProvider provider) async {
     setState(() => _statusNote = null);
@@ -52,9 +101,96 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         ? info!.releaseUrl
         : 'https://github.com/${AppConfig.githubRepo}/releases/latest';
 
-    // 1. Desktop Windows & Linux: Download matching GitHub Release package
-    final isWindows = defaultTargetPlatform == TargetPlatform.windows;
-    final isLinux = defaultTargetPlatform == TargetPlatform.linux;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isWindows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final isLinux = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+    // 1. Android In-App APK Download -> Integrity Check -> Unknown Apps Permission -> FileProvider Install
+    if (isAndroid && info != null && info.assetDownloadUrl.isNotEmpty) {
+      setState(() {
+        _downloading = true;
+        _downloadProgress = 0.0;
+        _statusNote = 'Downloading ${info.assetFileName}...';
+      });
+      final savedPath = await UpdateService.downloadPlatformPackage(
+        info: info,
+        onProgress: (p) {
+          if (mounted) setState(() => _downloadProgress = p);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _downloading = false);
+
+      if (savedPath == null) {
+        setState(
+          () => _statusNote =
+              'Failed to download ${info.assetFileName}. Check network or download manually from GitHub Releases.',
+        );
+        return;
+      }
+
+      setState(() => _statusNote = 'Verifying APK integrity...');
+      final verify = await UpdateService.verifyApkFile(
+        savedPath,
+        expectedBytes: info.assetSizeBytes,
+      );
+      if (!mounted) return;
+      if (!verify.ok) {
+        setState(() => _statusNote = verify.error);
+        return;
+      }
+
+      final canInstall = await DeviceBridge.canRequestPackageInstalls();
+      if (!mounted) return;
+      if (!canInstall) {
+        _pendingApkInstallPath = savedPath;
+        final openSettings = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.security_update_good_rounded),
+            title: const Text('Allow "Install Unknown Apps"'),
+            content: const Text(
+              'Koshira downloaded and verified the latest APK update.\n\n'
+              'Android requires enabling "Allow from this source" for Koshira once so the in-app updater can launch the package installer.\n\n'
+              'When you return to Koshira, installation will continue automatically.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.settings_rounded, size: 18),
+                label: const Text('Open Android Toggle'),
+              ),
+            ],
+          ),
+        );
+        if (openSettings == true) {
+          _waitingForInstallPermission = true;
+          await DeviceBridge.requestInstallPackagesPermission();
+        }
+        return;
+      }
+
+      setState(() => _statusNote = 'Launching Android package installer...');
+      final installRes = await DeviceBridge.installApk(savedPath);
+      if (!mounted) return;
+      if (!installRes.ok) {
+        setState(
+          () => _statusNote = 'APK installation failed: ${installRes.error}',
+        );
+      } else {
+        setState(
+          () => _statusNote =
+              'Installer launched for ${info.assetFileName} (${(verify.byteLength / (1024 * 1024)).toStringAsFixed(1)} MB verified).',
+        );
+      }
+      return;
+    }
+
+    // 2. Desktop Windows & Linux: Download matching GitHub Release package
 
     if ((isWindows || isLinux) &&
         info != null &&

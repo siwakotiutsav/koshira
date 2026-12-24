@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/home_widget_bridge.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/alarm_ring_overlay.dart';
@@ -73,6 +74,46 @@ class _HomeShellState extends State<HomeShell> {
       const FocusHabitsScreen(),
       const SettingsSyncScreen(),
     ];
+
+    HomeWidgetBridge.setHandlers(
+      onWidgetAction: (evt) {
+        if (!mounted) return;
+        context.read<AuraProvider>().processWidgetAction(evt);
+      },
+      onWidgetDeepAction: _handleWidgetDeepAction,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final initial = await HomeWidgetBridge.consumeInitialDeepAction();
+      if (initial != null && mounted) {
+        _handleWidgetDeepAction(initial);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    HomeWidgetBridge.setHandlers(
+      onWidgetAction: null,
+      onWidgetDeepAction: null,
+    );
+    super.dispose();
+  }
+
+  void _handleWidgetDeepAction(String action) {
+    if (!mounted) return;
+    switch (action) {
+      case 'quick_add':
+      case 'open_tasks':
+        _selectTab(_tabTasks);
+      case 'open_calendar':
+        _openFullCalendar();
+      case 'open_focus':
+      case 'toggle_focus':
+      case 'start_detox':
+        _selectTab(_tabFocus);
+      default:
+        _selectTab(_tabHome);
+    }
   }
 
   void _selectTab(int idx) {

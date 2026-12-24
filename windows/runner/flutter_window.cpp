@@ -70,6 +70,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_HOTKEY:
+      if (os_overlays_) {
+        os_overlays_->HandleHotKey(static_cast<int>(wparam));
+      }
+      return 0;
     case WM_SIZE:
       if (os_overlays_) {
         if (wparam == SIZE_MINIMIZED) {

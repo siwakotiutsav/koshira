@@ -27,6 +27,7 @@ class KoshiraVoiceService {
   KokoroReadinessState get kokoroReadiness => manager.kokoroReadiness;
   double get kokoroDownloadProgress => manager.kokoroDownloadProgress;
   String get kokoroStatusDetail => manager.kokoroStatusDetail;
+  String get kokoroBackendLabel => manager.kokoroBackendLabel;
   bool get isKokoroDownloaded => manager.kokoro.isDownloaded;
 
   set onStateChanged(VoidCallback? cb) => manager.onStateChanged = cb;

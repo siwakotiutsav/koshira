@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
 import 'package:auraday/screens/ai_assistant_screen.dart';
+import 'package:auraday/screens/battery_guard_screen.dart';
 import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
+import 'package:auraday/services/device_bridge.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
 import 'package:auraday/services/ics_import_service.dart';
@@ -912,6 +914,376 @@ END:VCALENDAR''';
       expect(find.text('Daily Todo & AI Companion'), findsOneWidget);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
+    });
+  });
+
+  group('Koshira v5.1.0 Pillars — Wake Word, NPU Kokoro, Smarter Focus, Briefing 2.0, APK Updater & Snapshot', () {
+    test('parses all Hands-Free "Hey Koshira" voice commands offline-first and executes end-to-end', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final base = DateTime(2026, 12, 24, 9, 0);
+
+      // 1. Add task with date/time after wake phrase
+      final addCmd = ProductivityCommandParser.parse(
+        'Hey Koshira, add task finish NGC 253 plot tomorrow at 2 PM',
+        now: base,
+      );
+      expect(addCmd.intent, ProductivityCommandIntent.createTask);
+      expect(addCmd.subject, contains('finish NGC 253 plot'));
+      expect(addCmd.targetDateTime, DateTime(2026, 12, 25, 14, 0));
+
+      // 2. Mark task completed
+      final doneCmd = ProductivityCommandParser.parse(
+        'Hey Koshira, mark finish NGC 253 plot as done',
+        now: base,
+      );
+      expect(doneCmd.intent, ProductivityCommandIntent.completeTask);
+      expect(doneCmd.subject, contains('NGC 253'));
+
+      // 3. Focus / Research Mode (45 min & default research)
+      final focusCmd = ProductivityCommandParser.parse(
+        'Hey Koshira, start focus mode for 45 minutes',
+        now: base,
+      );
+      expect(focusCmd.intent, ProductivityCommandIntent.createFocusSession);
+      expect(focusCmd.durationMinutes, 45);
+
+      final researchCmd = ProductivityCommandParser.parse(
+        'Hey Koshira, start research mode',
+        now: base,
+      );
+      expect(researchCmd.intent, ProductivityCommandIntent.createFocusSession);
+
+      // 4. Detox / Hard Lock for 1 hour -> 60 minutes
+      final detoxCmd = ProductivityCommandParser.parse(
+        'Hey Koshira, turn on detox mode for 1 hour',
+        now: base,
+      );
+      expect(detoxCmd.intent, ProductivityCommandIntent.startDetoxHardLock);
+      expect(detoxCmd.durationMinutes, 60);
+
+      // 5. Next task & Morning briefing readouts
+      expect(
+        ProductivityCommandParser.parse("Hey Koshira, what's my next task?").intent,
+        ProductivityCommandIntent.queryNextTask,
+      );
+      expect(
+        ProductivityCommandParser.parse('Hey Koshira, read my morning briefing').intent,
+        ProductivityCommandIntent.reviewDay,
+      );
+
+      // End-to-end execution via AuraProvider.handleWakeWordUtterance
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      final out1 = await provider.handleWakeWordUtterance(
+        'Hey Koshira, add task finish NGC 253 plot tomorrow at 2 PM',
+        deviceSilentOverride: true,
+      );
+      expect(out1?.succeeded, isTrue);
+      expect(provider.todos.any((t) => t.title.contains('NGC 253')), isTrue);
+
+      final outNext = await provider.handleWakeWordUtterance(
+        "Hey Koshira, what's my next task?",
+        deviceSilentOverride: true,
+      );
+      expect(outNext?.summary, contains('NGC 253'));
+
+      final outDone = await provider.handleWakeWordUtterance(
+        'Hey Koshira, mark NGC 253 as done',
+        deviceSilentOverride: true,
+      );
+      expect(outDone?.succeeded, isTrue);
+      expect(provider.todos.first.isCompleted, isTrue);
+
+      final outDetox = await provider.handleWakeWordUtterance(
+        'Hey Koshira, turn on detox mode for 1 hour',
+        deviceSilentOverride: true,
+      );
+      expect(outDetox?.succeeded, isTrue);
+      expect(provider.detoxMode.status, DetoxStatus.active);
+      expect(provider.detoxMode.configuredMinutes, 60);
+      provider.dispose();
+    });
+
+    test('resolves Kokoro NPU-first execution provider chains and streams multi-sentence speech in parallel with zero fallback', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // Pixel 10 Pro (Tensor G5) -> NNAPI first
+      expect(
+        KokoroTtsService.resolveExecutionProviderChain(
+          const DeviceHardwareInfo(
+            platform: 'android',
+            manufacturer: 'Google',
+            model: 'Pixel 10 Pro',
+            socModel: 'Tensor G5',
+          ),
+        ),
+        ['nnapi', 'cpu'],
+      );
+      // Snapdragon Android -> QNN -> NNAPI -> CPU
+      expect(
+        KokoroTtsService.resolveExecutionProviderChain(
+          const DeviceHardwareInfo(
+            platform: 'android',
+            manufacturer: 'Samsung',
+            socManufacturer: 'Qualcomm',
+            socModel: 'Snapdragon 8 Elite',
+          ),
+        ),
+        ['qnn', 'nnapi', 'cpu'],
+      );
+      // Windows Snapdragon X Elite -> QNN -> DirectML -> CPU
+      expect(
+        KokoroTtsService.resolveExecutionProviderChain(
+          const DeviceHardwareInfo(
+            platform: 'windows',
+            hardware: 'ARM64',
+            socModel: 'Snapdragon X Elite',
+          ),
+        ),
+        ['qnn', 'directml', 'cpu'],
+      );
+      // Windows x64 -> DirectML -> CPU
+      expect(
+        KokoroTtsService.resolveExecutionProviderChain(
+          const DeviceHardwareInfo(platform: 'windows', hardware: 'AMD64'),
+        ),
+        ['directml', 'cpu'],
+      );
+      // Apple Neural Engine -> CoreML -> CPU
+      expect(
+        KokoroTtsService.resolveExecutionProviderChain(
+          const DeviceHardwareInfo(platform: 'ios'),
+        ),
+        ['coreml', 'cpu'],
+      );
+
+      expect(KokoroTtsService.formatBackendLabel('nnapi'), 'Backend: NPU (NNAPI)');
+      expect(KokoroTtsService.formatBackendLabel('qnn'), 'Backend: QNN');
+      expect(KokoroTtsService.formatBackendLabel('directml'), 'Backend: DirectML');
+      expect(KokoroTtsService.formatBackendLabel('coreml'), 'Backend: CoreML');
+      expect(KokoroTtsService.formatBackendLabel('cpu'), 'Backend: CPU');
+
+      // Sentence-level streaming splits Morning Briefing cleanly and synthesizes all sentences via Kokoro only
+      final sentences = KokoroTtsService.splitIntoSentences(
+        'Good morning, Utsav. Weather is 68 degrees and sunny. You have 2 meetings today.',
+      );
+      expect(sentences.length, 3);
+
+      final synthCalls = <String>[];
+      final tempDir = await Directory.systemTemp.createTemp('koshira_stream_test_');
+      try {
+        final fakeWav = File('${tempDir.path}${Platform.pathSeparator}chunk.wav')
+          ..writeAsBytesSync(List<int>.filled(64, 0));
+        final kokoro = KokoroTtsService(
+          baseDirProvider: () async => tempDir.path,
+          testSynthOverride: (text, _, _) async {
+            synthCalls.add(text);
+            return KokoroSynthesisResult(
+              success: true,
+              wavPath: fakeWav.path,
+              synthesisMs: 5,
+            );
+          },
+        );
+        final mgr = SpeechManager(kokoro: kokoro);
+        await mgr.play(
+          'Good morning, Utsav. Weather is 68 degrees and sunny. You have 2 meetings today.',
+          const KoshiraVoiceSettings(voiceType: KoshiraVoiceType.kokoroFemale),
+        );
+        expect(synthCalls.length, 3);
+        expect(mgr.deviceTtsInvokedOnLastSpeech, isFalse);
+      } finally {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Smarter Focus Auto-Link to Hard Lock Detox, Adaptive Breaks, 1-Tap Reflections, Morning Briefing 2.0 & Full Local Snapshot', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      // 1. Auto-Link Research Mode -> Hard Lock Detox for exact same duration
+      await provider.updateFocusSettings(
+        provider.focusSettings.copyWith(autoLinkDetox: true),
+      );
+      await provider.startResearchFocusSession(minutes: 45, openFullscreen: false);
+      expect(provider.detoxMode.status, DetoxStatus.active);
+      expect(provider.detoxMode.configuredMinutes, 45);
+
+      // 2. Complete session early + record 1-tap reflection -> tracked in history & Peak Focus Hours
+      await provider.completeCurrentFocusBlock(elapsedSecondsOverride: 300);
+      await provider.recordLastSessionReflection(SessionReflection.lockedIn);
+      expect(provider.focusHistory.first.reflection, SessionReflection.lockedIn);
+      expect(provider.researchMode.history.first.reflection, SessionReflection.lockedIn);
+      expect(provider.peakFocusHoursSummary, contains('Peak focus window:'));
+
+      // 3. Adaptive Break 5m / 15m
+      provider.startAdaptiveBreak(15);
+      expect(provider.focusPhase, FocusPhase.longBreak);
+      expect(provider.focusDurationSeconds, 15 * 60);
+      expect(provider.isFocusRunning, isTrue);
+      provider.resetFocusTimer();
+
+      // 4. Morning Briefing 2.0: Silent/DND & Quiet-Hour audio suppression + Reschedule Overdue
+      await provider.addFullTodo(
+        title: 'Overdue Spectra Analysis',
+        dueDate: DateTime.now().subtract(const Duration(days: 2)),
+      );
+      expect(provider.overdueTodos.length, 1);
+      final moved = await provider.rescheduleOverdueTasksToToday();
+      expect(moved, 1);
+      expect(provider.overdueTodos, isEmpty);
+
+      final suppressedSilent = MorningBriefingService.shouldSuppressBriefingAudio(
+        now: DateTime(2026, 12, 24, 8, 0),
+        config: const MorningBriefingConfig(wakeUpHour: 7, briefingHour: 7, briefingMinute: 30),
+        quietHours: const QuietHoursConfig(enabled: true),
+        deviceSilentOrDnd: true,
+        userExplicitlyPressedPlay: false,
+      );
+      expect(suppressedSilent.suppress, isTrue);
+      expect(suppressedSilent.reason, contains('Silent'));
+
+      final suppressedEvening = MorningBriefingService.shouldSuppressBriefingAudio(
+        now: DateTime(2026, 12, 24, 21, 0),
+        config: const MorningBriefingConfig(wakeUpHour: 7, briefingHour: 7, briefingMinute: 30),
+        quietHours: const QuietHoursConfig(enabled: false),
+        deviceSilentOrDnd: false,
+        userExplicitlyPressedPlay: false,
+      );
+      expect(suppressedEvening.suppress, isTrue);
+
+      // 5. One-Tap Local Snapshot preserves tasks, reflections, Detox rules & wake-word preferences
+      await provider.updateVoicePrefs(
+        provider.voicePrefs.copyWith(wakePhrase: 'Hey Aura'),
+      );
+      final jsonBackup = provider.exportLocalBackupJson();
+      provider.dispose();
+
+      SharedPreferences.setMockInitialValues({});
+      final restored = AuraProvider();
+      await restored.initialize(fetchLiveWeather: false, skipWelcome: true);
+      expect(await restored.importLocalBackupJson(jsonBackup), isTrue);
+      expect(restored.focusHistory.first.reflection, SessionReflection.lockedIn);
+      expect(restored.voicePrefs.wakePhrase, 'Hey Aura');
+      expect(restored.focusSettings.autoLinkDetox, isTrue);
+      restored.dispose();
+    });
+
+    test('Android In-App Updater selects ABI-matched APK and verifies ZIP magic header & size', () async {
+      final rawAssets = [
+        {
+          'name': 'Koshira-Android-armeabi-v7a.apk',
+          'browser_download_url': 'https://example.com/v7a.apk',
+          'size': 42000000,
+        },
+        {
+          'name': 'Koshira-Android-arm64-v8a.apk',
+          'browser_download_url': 'https://example.com/arm64.apk',
+          'size': 45000000,
+        },
+        {
+          'name': 'Koshira-Android.apk',
+          'browser_download_url': 'https://example.com/universal.apk',
+          'size': 142000000,
+        },
+      ];
+      final pickedArm64 = UpdateService.pickPlatformAsset(
+        rawAssets,
+        platformHint: 'android',
+        androidAbis: const ['arm64-v8a', 'armeabi-v7a'],
+      );
+      expect(pickedArm64.name, 'Koshira-Android-arm64-v8a.apk');
+      expect(pickedArm64.sizeBytes, 45000000);
+
+      final pickedUniversal = UpdateService.pickPlatformAsset(
+        rawAssets,
+        platformHint: 'android',
+        androidAbis: const ['riscv64'],
+      );
+      expect(pickedUniversal.name, 'Koshira-Android.apk');
+
+      // Verify APK integrity check catches tiny/corrupt file and passes valid PK-header >=1MB file
+      final tmp = await Directory.systemTemp.createTemp('koshira_apk_verify_');
+      try {
+        final badFile = File('${tmp.path}${Platform.pathSeparator}bad.apk')
+          ..writeAsBytesSync(List<int>.filled(500, 0));
+        final badRes = await UpdateService.verifyApkFile(badFile.path);
+        expect(badRes.ok, isFalse);
+
+        final goodBytes = List<int>.filled(1024 * 1024 + 16, 0);
+        goodBytes[0] = 0x50; // 'P'
+        goodBytes[1] = 0x4B; // 'K'
+        goodBytes[2] = 0x03;
+        goodBytes[3] = 0x04;
+        final goodFile = File('${tmp.path}${Platform.pathSeparator}good.apk')
+          ..writeAsBytesSync(goodBytes);
+        final goodRes = await UpdateService.verifyApkFile(
+          goodFile.path,
+          expectedBytes: goodBytes.length,
+        );
+        expect(goodRes.ok, isTrue);
+      } finally {
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      }
+    });
+
+    testWidgets('verifies Morning Briefing 2.0 chips, Wake Word & NPU Backend UI, and OEM Battery-Kill Guard screen', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        const AuraDayApp(
+          useGoogleFonts: false,
+          fetchLiveWeather: false,
+          skipWelcome: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Home: Morning Briefing 2.0 actionable chips + Voice-to-Task Dump mic button
+      expect(find.text('Start Top Task'), findsOneWidget);
+      expect(find.text('Reschedule Overdue'), findsOneWidget);
+      expect(find.text('Start Focus'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byTooltip('Voice-to-Task Dump'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byTooltip('Voice-to-Task Dump'), findsOneWidget);
+
+      // Settings -> Voice & Speech Settings -> Kokoro NPU Backend label & Wake Word section
+      await tester.tap(find.text('Settings').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Voice & Speech Settings'));
+      await tester.pumpAndSettle();
+      final voiceScrollable = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.textContaining('Backend:'),
+        220,
+        scrollable: voiceScrollable,
+      );
+      expect(find.textContaining('Backend:'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Hands-Free Wake Word (100% On-Device · Opt-In)'),
+        240,
+        scrollable: voiceScrollable,
+      );
+      expect(
+        find.text('Hands-Free Wake Word (100% On-Device · Opt-In)'),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Settings -> OEM Battery-Kill Guard screen
+      await tester.tap(find.text('Battery & Background Reliability'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BatteryGuardScreen), findsOneWidget);
+      expect(find.text('Google Pixel (Android 14–16)'), findsOneWidget);
+      expect(find.text('Samsung Galaxy (One UI)'), findsOneWidget);
     });
   });
 }

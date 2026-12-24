@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../config/app_config.dart';
 import '../models/models.dart';
+import '../services/os_overlay_bridge.dart';
 import '../services/update_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
@@ -11,6 +13,7 @@ import '../widgets/account_profile_sheet.dart';
 import '../widgets/google_setup_dialog.dart';
 import 'ai_voice_preferences_screen.dart';
 import 'alarm_briefing_screen.dart';
+import 'battery_guard_screen.dart';
 import 'product_tour_screen.dart';
 import 'reminders_screen.dart';
 import 'research_detox_screens.dart';
@@ -122,6 +125,35 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => showConfigureDetoxBlockListDialog(context),
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.battery_saver_outlined),
+                  title: const Text('Battery & Background Reliability'),
+                  subtitle: const Text(
+                    'OEM Battery-Kill Guard (Pixel, Samsung, Xiaomi, OnePlus) for Hard Lock & Wake Word',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const BatteryGuardScreen(),
+                    ),
+                  ),
+                ),
+                if (!kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.windows) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.keyboard_command_key_rounded),
+                    title: const Text('Global Quick-Add Hotkey (Ctrl+Shift+K)'),
+                    subtitle: const Text(
+                      'Opens a floating task capture popup from anywhere without raising the main window',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: OsOverlayBridge.showWindowsQuickAddPopup,
+                      child: const Text('Test'),
+                    ),
+                  ),
+                ],
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.notifications_outlined),
@@ -469,7 +501,7 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'No developer-controlled cloud database, no telemetry, and no hosted web server. Calendars and tasks stay strictly in your own Google or Microsoft accounts, and backups stay in your own chosen storage provider.',
+                    'One-Tap Local Snapshot: export or import tasks, Focus/Research reflections, Detox Hard Lock rules & schedules, and voice/wake-word preferences as JSON — zero developer-controlled servers or telemetry.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),

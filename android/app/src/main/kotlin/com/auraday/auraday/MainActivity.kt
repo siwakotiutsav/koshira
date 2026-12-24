@@ -1,8 +1,10 @@
 package com.auraday.auraday
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -10,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -18,15 +21,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -35,8 +41,12 @@ class MainActivity : FlutterActivity() {
     private val deviceChannelName = "com.koshira.app/device"
     private val osOverlayChannelName = "com.koshira.app/os_overlay"
     private val micStreamChannelName = "com.koshira.app/mic_stream"
+    private val widgetsChannelName = "com.koshira.app/widgets"
     private var oauthChannel: MethodChannel? = null
+    private var deviceChannel: MethodChannel? = null
     private var osOverlayChannel: MethodChannel? = null
+    private var widgetsChannel: MethodChannel? = null
+    private var pendingDeepAction: String? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingSpeechResult: MethodChannel.Result? = null
     private var activePlayer: MediaPlayer? = null
@@ -50,20 +60,51 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQ_VOICE_PERMISSIONS = 4101
         private const val REQ_SPEECH_CAPTURE = 4102
+
+        @Volatile
+        private var activeInstance: MainActivity? = null
+
+        fun deliverWidgetActionToFlutter(actionType: String, value: String) {
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                try {
+                    inst.widgetsChannel?.invokeMethod(
+                        "onWidgetAction",
+                        mapOf("type" to actionType, "value" to value)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun deliverWakePhraseUtterance(utterance: String) {
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                try {
+                    inst.deviceChannel?.invokeMethod("onWakeWordUtterance", utterance)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        activeInstance = this
         oauthChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             oauthChannelName
         )
         intent?.dataString?.let { deliverOAuthCallback(it) }
+        intent?.getStringExtra(KoshiraWidgetSync.EXTRA_WIDGET_DEEP_ACTION)?.let {
+            pendingDeepAction = it
+        }
 
-        MethodChannel(
+        deviceChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             deviceChannelName
-        ).setMethodCallHandler { call, result ->
+        )
+        deviceChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "requestVoicePermissions" -> handleRequestVoicePermissions(result)
                 "startSpeechCapture" -> {
@@ -90,6 +131,89 @@ class MainActivity : FlutterActivity() {
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
                     result.success(granted)
+                }
+                "getDeviceHardwareInfo" -> {
+                    val socMfg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Build.SOC_MANUFACTURER ?: ""
+                    } else {
+                        ""
+                    }
+                    val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Build.SOC_MODEL ?: ""
+                    } else {
+                        ""
+                    }
+                    result.success(
+                        mapOf(
+                            "manufacturer" to (Build.MANUFACTURER ?: ""),
+                            "brand" to (Build.BRAND ?: ""),
+                            "model" to (Build.MODEL ?: ""),
+                            "hardware" to (Build.HARDWARE ?: ""),
+                            "socManufacturer" to socMfg,
+                            "socModel" to socModel,
+                            "abis" to Build.SUPPORTED_ABIS.toList()
+                        )
+                    )
+                }
+                "isDeviceSilentOrDnd" -> {
+                    result.success(isDeviceSilentOrDnd())
+                }
+                "isIgnoringBatteryOptimizations" -> {
+                    result.success(isIgnoringBatteryOptimizations())
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    requestIgnoreBatteryOptimizations()
+                    result.success(isIgnoringBatteryOptimizations())
+                }
+                "canRequestPackageInstalls" -> {
+                    result.success(canRequestPackageInstalls())
+                }
+                "requestInstallPackagesPermission" -> {
+                    openInstallUnknownAppsSettings()
+                    result.success(canRequestPackageInstalls())
+                }
+                "getDeviceAbis" -> {
+                    result.success(Build.SUPPORTED_ABIS.toList())
+                }
+                "installApk" -> {
+                    val apkPath = call.argument<String>("path") ?: ""
+                    result.success(handleInstallApk(apkPath))
+                }
+                "startWakeWordService" -> {
+                    val phrase = call.argument<String>("wakePhrase") ?: "Hey Koshira"
+                    val ok = handleStartWakeWordService(phrase)
+                    result.success(ok)
+                }
+                "stopWakeWordService" -> {
+                    handleStopWakeWordService()
+                    result.success(true)
+                }
+                "isWakeWordServiceRunning" -> {
+                    result.success(KoshiraWakeWordService.isRunning)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        widgetsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            widgetsChannelName
+        )
+        widgetsChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncWidgetState" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val payload = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+                    KoshiraWidgetSync.saveAndRefreshAll(this, payload)
+                    result.success(true)
+                }
+                "consumePendingWidgetActions" -> {
+                    result.success(KoshiraWidgetSync.consumePendingActions(this))
+                }
+                "consumeInitialDeepAction" -> {
+                    val act = pendingDeepAction
+                    pendingDeepAction = null
+                    result.success(act)
                 }
                 else -> result.notImplemented()
             }
@@ -531,8 +655,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Re-check overlay, Detox access, and Device Admin permissions whenever
-        // returning from Android Settings and notify Flutter immediately.
+        activeInstance = this
+        // Re-check overlay, Detox access, Device Admin, Install Unknown Apps, and
+        // Battery Optimization permissions whenever returning from Android Settings.
         mainHandler.post {
             try {
                 osOverlayChannel?.invokeMethod(
@@ -540,11 +665,158 @@ class MainActivity : FlutterActivity() {
                     mapOf(
                         "overlay" to hasOverlayPermission(),
                         "detoxAccess" to hasDetoxAccessPermission(),
-                        "deviceAdmin" to isDeviceAdminActive()
+                        "deviceAdmin" to isDeviceAdminActive(),
+                        "installPackages" to canRequestPackageInstalls(),
+                        "batteryUnrestricted" to isIgnoringBatteryOptimizations()
                     )
                 )
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun isDeviceSilentOrDnd(): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val silentOrVibrate = am.ringerMode != AudioManager.RINGER_MODE_NORMAL
+            val dnd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                    nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            } else {
+                false
+            }
+            silentOrVibrate || dnd
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            } catch (_: Exception) {
+                openAppInfoDetails()
+            }
+        }
+    }
+
+    private fun canRequestPackageInstalls(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return try {
+            packageManager.canRequestPackageInstalls()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openInstallUnknownAppsSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            openAppInfoDetails()
+        }
+    }
+
+    private fun handleInstallApk(apkPath: String): Map<String, Any> {
+        if (apkPath.isBlank()) {
+            return mapOf("ok" to false, "error" to "Downloaded APK path is empty.")
+        }
+        val file = File(apkPath)
+        if (!file.exists() || !file.isFile) {
+            return mapOf("ok" to false, "error" to "APK file not found at $apkPath")
+        }
+        if (file.length() < 1_000_000L) {
+            return mapOf(
+                "ok" to false,
+                "error" to "Downloaded APK appears incomplete (${file.length()} bytes)."
+            )
+        }
+        if (!canRequestPackageInstalls()) {
+            return mapOf(
+                "ok" to false,
+                "needsPermission" to true,
+                "error" to "Please allow \"Install unknown apps\" for Koshira in Android Settings first."
+            )
+        }
+        return try {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            mapOf("ok" to true, "uri" to contentUri.toString())
+        } catch (e: Exception) {
+            mapOf(
+                "ok" to false,
+                "error" to "Android installer failed to launch: ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun handleStartWakeWordService(wakePhrase: String): Boolean {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        val svc = Intent(this, KoshiraWakeWordService::class.java).apply {
+            action = KoshiraWakeWordService.ACTION_START
+            putExtra(KoshiraWakeWordService.EXTRA_WAKE_PHRASE, wakePhrase)
+        }
+        return try {
+            ContextCompat.startForegroundService(this, svc)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleStopWakeWordService() {
+        val svc = Intent(this, KoshiraWakeWordService::class.java).apply {
+            action = KoshiraWakeWordService.ACTION_STOP
+        }
+        try {
+            startService(svc)
+        } catch (_: Exception) {
         }
     }
 
@@ -606,6 +878,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         stopMicCapture()
         stopActivePlayer(completed = false)
         super.onDestroy()
@@ -615,6 +890,9 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.dataString?.let { deliverOAuthCallback(it) }
+        intent.getStringExtra(KoshiraWidgetSync.EXTRA_WIDGET_DEEP_ACTION)?.let { action ->
+            widgetsChannel?.invokeMethod("onWidgetDeepAction", action)
+        }
     }
 
     private fun deliverOAuthCallback(uriString: String) {

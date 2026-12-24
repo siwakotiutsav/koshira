@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="koshira_device_admin_desc">Prevents uninstalling Koshira while an active Hard Lock Mode schedule is running.</string>
+    <string name="widget_todo_label">Koshira · Today\'s Tasks</string>
+    <string name="widget_calendar_label">Koshira · Today\'s Agenda</string>
+    <string name="widget_focus_label">Koshira · Research Focus</string>
+    <string name="widget_detox_label">Koshira · Hard Lock Detox</string>
 </resources>

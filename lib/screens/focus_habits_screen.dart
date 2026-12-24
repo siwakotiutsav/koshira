@@ -249,16 +249,41 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                   const SizedBox(height: 6),
                   Text(provider.breakReminderMessage),
                   const SizedBox(height: 10),
+                  Text(
+                    'How was your focus?',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 6,
+                    children: SessionReflection.values.map((ref) {
+                      final picked = provider.lastSessionReflection == ref;
+                      return ChoiceChip(
+                        label: Text(ref.label),
+                        selected: picked,
+                        onSelected: (_) =>
+                            provider.recordLastSessionReflection(ref),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
                       FilledButton.icon(
-                        onPressed: () {
-                          provider.dismissBreakReminder();
-                          provider.toggleFocusTimer();
-                        },
-                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: const Text('Start Break'),
+                        onPressed: () => provider.startAdaptiveBreak(5),
+                        icon: const Icon(Icons.coffee_rounded, size: 17),
+                        label: const Text('5m Break'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () => provider.startAdaptiveBreak(15),
+                        icon: const Icon(Icons.self_improvement_rounded,
+                            size: 17),
+                        label: const Text('15m Break'),
                       ),
                       TextButton(
                         onPressed: provider.dismissBreakReminder,
@@ -820,6 +845,17 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                 const Divider(height: 18),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
+                  value: fs.autoLinkDetox,
+                  onChanged: (v) => provider.updateFocusSettings(
+                    fs.copyWith(autoLinkDetox: v),
+                  ),
+                  title: const Text('Auto-Link to Hard Lock Detox'),
+                  subtitle: const Text(
+                    'Starting Research Mode automatically locks distractions for the exact same duration',
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
                   value: fs.suppressNotifications,
                   onChanged: (v) => provider.updateFocusSettings(
                     fs.copyWith(suppressNotifications: v),
@@ -1373,7 +1409,7 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
           _FocusSectionHeader(
             icon: Icons.bar_chart_rounded,
             title: 'Statistics',
-            subtitle: 'Daily research, detox & habit progress',
+            subtitle: provider.peakFocusHoursSummary,
             color: aura.primaryAccent,
             trailingLabel: 'New Habit',
             onTrailingTap: () => _showAddHabitDialog(context),
@@ -1495,7 +1531,9 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                       ),
                       title: Text(rec.projectName),
                       subtitle: Text(
-                        'Research · ${rec.formattedDuration} · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
+                        'Research · ${rec.formattedDuration}'
+                        '${rec.reflection != null ? ' · ${rec.reflection!.label}' : ''}'
+                        ' · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
                       ),
                     ),
                   ),
@@ -1508,7 +1546,9 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                           Icon(Icons.timer_rounded, color: aura.primaryAccent),
                       title: Text(rec.taskTitle ?? rec.mode.label),
                       subtitle: Text(
-                        'Research · ${rec.formattedDuration} · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
+                        'Research · ${rec.formattedDuration}'
+                        '${rec.reflection != null ? ' · ${rec.reflection!.label}' : ''}'
+                        ' · ${DateFormat('MMM d, h:mm a').format(rec.completedAt)}',
                       ),
                     ),
                   ),

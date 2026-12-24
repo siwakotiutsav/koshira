@@ -878,7 +878,9 @@ class DashboardScreen extends StatelessWidget {
                     if (provider.isSpeaking) {
                       provider.stopSpeaking();
                     } else {
-                      provider.speakMorningBriefing();
+                      provider.speakMorningBriefing(
+                        userExplicitlyPressedPlay: true,
+                      );
                     }
                   },
                   icon: Icon(
@@ -888,6 +890,85 @@ class DashboardScreen extends StatelessWidget {
                     size: 18,
                   ),
                   label: Text(provider.isSpeaking ? 'Stop' : 'Play'),
+                ),
+              ],
+            ),
+            if (provider.briefingAudioNotice != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    Icons.notifications_paused_outlined,
+                    size: 15,
+                    color: aura.primaryAccent,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      provider.briefingAudioNotice!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            // Morning Briefing 2.0 Actionable Chips
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.play_circle_outline_rounded, size: 16),
+                  label: const Text('Start Top Task'),
+                  onPressed: () async {
+                    final top = provider.topOpenTask;
+                    if (top == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No open tasks yet — add one to start!'),
+                        ),
+                      );
+                      return;
+                    }
+                    await provider.startResearchFocusSession(
+                      task: top,
+                      openFullscreen: false,
+                    );
+                    onJumpToFocus();
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.event_repeat_rounded, size: 16),
+                  label: Text(
+                    provider.overdueTodos.isEmpty
+                        ? 'Reschedule Overdue'
+                        : 'Reschedule Overdue (${provider.overdueTodos.length})',
+                  ),
+                  onPressed: () async {
+                    final moved = await provider.rescheduleOverdueTasksToToday();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            moved > 0
+                                ? 'Moved $moved overdue ${moved == 1 ? 'task' : 'tasks'} to Today.'
+                                : 'No overdue tasks to reschedule.',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.timer_outlined, size: 16),
+                  label: const Text('Start Focus'),
+                  onPressed: () async {
+                    await provider.startResearchFocusSession(
+                      openFullscreen: false,
+                    );
+                    onJumpToFocus();
+                  },
                 ),
               ],
             ),

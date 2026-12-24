@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/device_bridge.dart';
 import '../services/natural_language_parser.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
@@ -119,11 +120,59 @@ class QuickAddTaskBar extends StatefulWidget {
 class _QuickAddTaskBarState extends State<QuickAddTaskBar> {
   final _controller = TextEditingController();
   ParsedTaskInput? _preview;
+  bool _isListeningVoice = false;
 
   void _onChanged(String val) {
     setState(() {
       _preview = val.trim().isEmpty ? null : NaturalLanguageParser.parse(val);
     });
+  }
+
+  Future<void> _voiceToTaskDump() async {
+    if (_isListeningVoice) return;
+    final provider = context.read<AuraProvider>();
+    final hasMic = await DeviceBridge.hasMicrophonePermission();
+    if (!hasMic) {
+      final granted = await provider.requestVoiceAndSpeechPermissions();
+      if (!granted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Microphone permission required for Voice-to-Task Dump.'),
+            ),
+          );
+        }
+        return;
+      }
+    }
+    if (!mounted) return;
+    setState(() => _isListeningVoice = true);
+    try {
+      final spoken = await DeviceBridge.listenOnce(
+        prompt: 'Speak your task (e.g. Finish NGC 253 plot tomorrow at 2 PM !high)',
+      );
+      if (!mounted) return;
+      if (spoken == null || spoken.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No voice detected. Try tapping Mic again.')),
+        );
+        return;
+      }
+      final created = await provider.addQuickTask(
+        spoken.trim(),
+        fallbackListId: widget.defaultListId,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Voice task added: "${created.title}"'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isListeningVoice = false);
+    }
   }
 
   Future<void> _submit() async {
@@ -174,14 +223,30 @@ class _QuickAddTaskBarState extends State<QuickAddTaskBar> {
                         Icons.auto_fix_high_rounded,
                         color: aura.primaryAccent,
                       ),
-                      suffixIcon: _controller.text.isNotEmpty
-                          ? IconButton(
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              _isListeningVoice
+                                  ? Icons.hearing_rounded
+                                  : Icons.mic_none_rounded,
+                            ),
+                            color: _isListeningVoice
+                                ? Colors.redAccent
+                                : aura.primaryAccent,
+                            onPressed: _voiceToTaskDump,
+                            tooltip: 'Voice-to-Task Dump',
+                          ),
+                          if (_controller.text.isNotEmpty)
+                            IconButton(
                               icon: const Icon(Icons.send_rounded),
                               color: aura.primaryAccent,
                               onPressed: _submit,
                               tooltip: 'Add task',
-                            )
-                          : null,
+                            ),
+                        ],
+                      ),
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 12,
