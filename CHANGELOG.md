@@ -2,6 +2,29 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [5.0.0] - 2026-12-24
+### Clean 4-Tab Shell, On-Demand Instant 2-Voice Kokoro (Zero Fallback), Hard Lock Mode, Accurate Focus Elapsed Timer & Android Overlay Fix
+- **Removed Gemini Live Voice Completely & Added On-Demand Instant 2-Voice Kokoro:**
+  - Deleted all Gemini Multimodal Live WebSocket voice code, pre-warmed session managers, HTTP 429 live-voice fallback logic, and Gemini Live UI settings.
+  - Kept **OS/NPU Device Voice** (`flutter_tts`) as Voice Option 1 (default out of the box so installers & APKs remain lightweight).
+  - Added **On-Demand Studio Voice (Kokoro)** as Voice Option 2 with **strictly 2 voices** (`af_heart` Female & `am_michael` Male) — downloaded on demand from **Settings → Voice** with live progress indicator and SHA-256 integrity verification.
+  - **Preloaded & Instant Ready:** Initializes and warms up Kokoro in a dedicated persistent worker isolate on app startup (plus LRU WAV caching for instant cues).
+  - **ZERO Silent Fallback:** Once Kokoro is selected, Koshira speaks exclusively with Kokoro and never silently falls back to `flutter_tts`.
+- **Radical Declutter — Strictly 4 Top-Level Tabs:**
+  - Simplified navigation to **Home**, **Tasks**, **Focus**, and **Settings**.
+  - **Home:** Live Weather, Morning Briefing card with instant Play/Stop button, and a crisp overview of today's tasks, meetings (with on-demand Full Calendar view), and habits.
+  - **Focus:** Unified **Research Mode** (timer + project/goal + task binding + milestones) and **Detox Hard Lock Mode** displayed side by side on tablet/desktop (cleanly stacked on mobile).
+- **Fixed Focus / Research Mode Actual Elapsed Time Bug:**
+  - Tracked real wall-clock start timestamps and accumulated active elapsed seconds across pause/resume and app backgrounding.
+  - Ending a Focus/Research session early (e.g. after 10 seconds of a 25m/50m session) now records **only the actual elapsed duration** (`10s`) to history, daily/weekly stats, and streaks — never the full planned duration.
+- **Fixed Android Floating Mini-Window / Overlay Permission Flow:**
+  - Strictly checks `Settings.canDrawOverlays(context)` before starting `KoshiraOverlayService`, launches `ACTION_MANAGE_OVERLAY_PERMISSION` with `package:<applicationId>` URI, re-checks overlay/Accessibility/Device Admin permissions automatically in `MainActivity.onResume()`, and provides clear guided instructions for Android 13+/14+ sideloaded Restricted Settings.
+- **Detox Mode Overhaul — Hard Lock Mode:**
+  - Renamed all legacy scheduled lock terminology to **Hard Lock Mode**.
+  - Added **Allowlist-Based Hard Lock**: pick which apps are allowed during Detox Mode and lock every other app on the device.
+  - Enforced **Unbreakable Scheduled Hard Lock**: once a scheduled window starts, disabling Detox, cancelling/pausing, editing the allowlist, or changing the schedule are strictly locked until the end time.
+  - Added **Android Anti-Uninstall Protection**: opt-in `KoshiraDeviceAdminReceiver` (`BIND_DEVICE_ADMIN`) + Accessibility anti-tamper guard blocking Koshira App Info / Uninstall / Device Admin disable screens while Hard Lock is active.
+
 ## [4.6.2] - 2026-12-22
 ### Managed Pre-Warmed Gemini Live Session, Fast First-Audio Fallback & Strict Lifecycle Cleanup
 - **Singleton / Managed Persistent Gemini Live Session:** Pre-warms the `wss://` WebSocket and completes `setup` (`models/gemini-live-1`, `responseModalities: ["AUDIO"]`) → `setupComplete` once in the foreground (strictly gated on having a valid saved API key AND at least one Voice & Speech toggle enabled to respect Free Tier quota). Reuses the already-open session across Preview Voice, Morning Briefing, and Focus/Research prompts for near-instant speech start.
@@ -33,10 +56,10 @@ All notable changes to **Koshira** are documented here.
 - **Unified Research Mode + True OS-Level Floating Timer Overlay:** Merged duplicate Focus Sessions and Research Mode into one unified **Research Mode** (timer, project/goal, task binding, optional checkable milestones). When Koshira is minimized/backgrounded during an active session:
   - **Android:** Foreground service (`KoshiraOverlayService`) + draggable `SYSTEM_ALERT_WINDOW` live countdown bubble over other apps; tap to restore Koshira.
   - **Windows:** Frameless, draggable, always-on-top Win32 (`WS_EX_TOPMOST`) corner timer window triggered automatically on `WM_SIZE (SIZE_MINIMIZED)`; click to restore.
-- **Hardened Detox Mode (Background 5s Auto-Close + Scheduled Cold-Turkey Lock):**
+- **Hardened Detox Mode (Background 5s Auto-Close + Scheduled Hard Lock):**
   - **Android:** `KoshiraDetoxAccessibilityService` (`TYPE_WINDOW_STATE_CHANGED`) + `UsageStatsManager` fallback detect blocked apps in the background, show a fullscreen system overlay with motivational coaching & **5-second countdown**, and return the user to Home (`GLOBAL_ACTION_HOME`).
   - **Windows:** Background `GetForegroundWindow` process polling displays a topmost fullscreen overlay with a **5-second countdown**, then terminates the blocked process.
-  - **Scheduled Cold-Turkey Lock:** Configure days + time window; while active, disabling Detox, pausing, cancelling, and editing the blocklist are locked until the timeframe ends.
+  - **Scheduled Hard Lock:** Configure days + time window; while active, disabling Detox, pausing, cancelling, and editing the blocklist are locked until the timeframe ends.
 
 ## [4.1.6] - 2026-12-18
 ### Voice Intelligence, Preloaded Kokoro, Offline Sherpa-ONNX ASR/KWS & Unrestricted Gemini AI

@@ -7,7 +7,6 @@ import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/account_profile_sheet.dart';
 import '../widgets/shared_widgets.dart';
-import 'calendar_wizard_screen.dart';
 import 'product_tour_screen.dart';
 import 'reminders_screen.dart';
 import 'todo_wizard_screen.dart';
@@ -465,10 +464,36 @@ class DashboardScreen extends StatelessWidget {
                           backgroundColor: Colors.white,
                           foregroundColor: const Color(0xFF3B0764),
                         ),
+                        onPressed: () {
+                          if (provider.isSpeaking) {
+                            provider.stopSpeaking();
+                          } else {
+                            provider.speakMorningBriefing();
+                          }
+                        },
+                        icon: Icon(
+                          provider.isSpeaking
+                              ? Icons.stop_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          provider.isSpeaking
+                              ? 'Stop Briefing'
+                              : 'Play Morning Briefing',
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.45),
+                          ),
+                        ),
                         onPressed: () =>
                             _showMorningBriefingDialog(context, provider),
-                        icon: const Icon(Icons.wb_sunny_rounded, size: 18),
-                        label: const Text('View Morning Briefing'),
+                        icon: const Icon(Icons.wb_sunny_outlined, size: 18),
+                        label: const Text('Read'),
                       ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
@@ -481,8 +506,10 @@ class DashboardScreen extends StatelessWidget {
                         icon: const Icon(Icons.alarm_rounded, size: 18),
                         label: Text(
                           provider.alarms.any((a) => a.enabled)
-                              ? 'Next: ${provider.alarms.firstWhere((a) => a.enabled).formattedTime}'
-                              : 'Set Alarm',
+                              ? provider.alarms
+                                  .firstWhere((a) => a.enabled)
+                                  .formattedTime
+                              : 'Alarms',
                         ),
                       ),
                     ],
@@ -493,39 +520,8 @@ class DashboardScreen extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            // Weather Tip Bar (Compact & Consistent)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      _weatherIcon(weather.weatherCode),
-                      color: aura.primaryAccent,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        weather.weatherAwareTip,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Change city',
-                      onPressed: () => _showCitySearchDialog(context),
-                      icon: const Icon(Icons.location_searching_rounded, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            // Morning Briefing Card with Instant Play Button + Live Weather Tip
+            _buildMorningBriefingSummaryCard(context, provider, aura),
 
             const SizedBox(height: 12),
 
@@ -833,81 +829,6 @@ class DashboardScreen extends StatelessWidget {
                   ),
                 ),
               ),
-
-            const SizedBox(height: 24),
-
-            // =================================================================
-            // 7. QUICK ACTIONS
-            // =================================================================
-            const _DashboardSectionHeader(
-              icon: Icons.bolt_rounded,
-              title: 'Quick Actions',
-              subtitle: 'Jump straight into Koshira workflows',
-            ),
-            const SizedBox(height: 10),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                      label: const Text('To-Do Wizard'),
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const TodoWizardScreen(),
-                        ),
-                      ),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.timer_rounded, size: 16),
-                      label: const Text('Focus Timer'),
-                      onPressed: onJumpToFocus,
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.science_rounded, size: 16),
-                      label: const Text('Research & Detox'),
-                      onPressed: onJumpToFocus,
-                    ),
-                    ActionChip(
-                      avatar:
-                          const Icon(Icons.notifications_outlined, size: 16),
-                      label: const Text('Reminders'),
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const RemindersScreen(),
-                        ),
-                      ),
-                    ),
-                    ActionChip(
-                      avatar:
-                          const Icon(Icons.calendar_today_rounded, size: 16),
-                      label: const Text('Calendar Wizard'),
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const CalendarWizardScreen(),
-                        ),
-                      ),
-                    ),
-                    if (onJumpToSettings != null)
-                      ActionChip(
-                        avatar: const Icon(Icons.settings_outlined, size: 16),
-                        label: const Text('Settings'),
-                        onPressed: onJumpToSettings,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 24),
-
-            // =================================================================
-            // 8. MORNING BRIEFING SUMMARY
-            // =================================================================
-            _buildMorningBriefingSummaryCard(context, provider, aura),
           ],
         ),
       ),
@@ -920,68 +841,70 @@ class DashboardScreen extends StatelessWidget {
     AuraPalette aura,
   ) {
     final cfg = provider.briefingConfig;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _DashboardSectionHeader(
-          icon: Icons.wb_sunny_rounded,
-          title: 'Morning Briefing Summary',
-          subtitle:
-              'Wake-up ${cfg.formattedWakeUpTime} · Briefing ${cfg.formattedBriefingTime} · ${cfg.daysSummary}',
-          actionLabel: 'Configure',
-          onAction: onJumpToAlarm,
-        ),
-        const SizedBox(height: 10),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final weather = provider.weather;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                SelectableText(
-                  provider.currentBriefingText,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(height: 1.5),
+                Icon(
+                  Icons.wb_sunny_rounded,
+                  color: aura.primaryAccent,
+                  size: 20,
                 ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: () {
-                        if (provider.isSpeaking) {
-                          provider.stopSpeaking();
-                        } else {
-                          provider.speakMorningBriefing();
-                        }
-                      },
-                      icon: Icon(
-                        provider.isSpeaking
-                            ? Icons.stop_rounded
-                            : Icons.volume_up_rounded,
-                        size: 18,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Morning Briefing · ${provider.voicePrefs.activeVoiceSummary}',
+                        style: Theme.of(context).textTheme.titleSmall,
                       ),
-                      label: Text(
-                        provider.isSpeaking
-                            ? 'Stop Speaking'
-                            : 'Speak Briefing',
+                      Text(
+                        '${cfg.formattedBriefingTime} · ${weather.weatherAwareTip}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: onJumpToAlarm,
-                      icon: const Icon(Icons.tune_rounded, size: 16),
-                      label: const Text('Morning Briefing Settings'),
-                    ),
-                  ],
+                    ],
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    if (provider.isSpeaking) {
+                      provider.stopSpeaking();
+                    } else {
+                      provider.speakMorningBriefing();
+                    }
+                  },
+                  icon: Icon(
+                    provider.isSpeaking
+                        ? Icons.stop_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 18,
+                  ),
+                  label: Text(provider.isSpeaking ? 'Stop' : 'Play'),
                 ),
               ],
             ),
-          ),
+            if (provider.lastSpeechError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                provider.lastSpeechError!.message,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Colors.orangeAccent,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
         ),
-      ],
+      ),
     );
   }
 }

@@ -175,9 +175,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                 label: Text(
                   provider.isListeningVoice
                       ? 'Stop Listening'
-                      : (provider.voicePrefs.voiceType.isGeminiLive
-                          ? 'Gemini Live Push-to-Talk'
-                          : 'Push-to-Talk'),
+                      : 'Push-to-Talk',
                 ),
               ),
             ],
@@ -313,7 +311,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
               ),
             ),
 
-            // Voice Fallback Notice Banner (e.g. Gemini Live HTTP 429 -> Device Voice)
+            // Voice Error Notice Banner (never silently falls back when Kokoro is selected)
             if (provider.lastSpeechError != null) ...[
               const SizedBox(height: 12),
               Card(

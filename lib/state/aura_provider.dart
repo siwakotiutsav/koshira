@@ -9,7 +9,6 @@ import '../services/ai_assistant_service.dart';
 import '../services/calendar_sync_service.dart';
 import '../services/device_bridge.dart';
 import '../services/gemini_chat_service.dart';
-import '../services/gemini_live_service.dart';
 import '../services/google_cloud_sync_service.dart';
 import '../services/ics_import_service.dart';
 import '../services/koshira_voice_service.dart';
@@ -116,17 +115,20 @@ class AuraProvider extends ChangeNotifier {
   String? _lastTriggeredAlarmMinuteKey;
   Timer? _clockTimer;
 
-  // Built-in AI-Assisted Focus Mode (Pomodoro + Deep Work + Suppression + Break Reminders)
+  // Built-in Research / Focus Mode (accurate wall-clock elapsed time tracking)
   Timer? _focusTimer;
   FocusPhase _focusPhase = FocusPhase.focus;
   FocusSettings _focusSettings = const FocusSettings();
   List<FocusSessionRecord> _focusHistory = [];
   int _focusDurationSeconds = 25 * 60;
   int _focusRemainingSeconds = 25 * 60;
+  DateTime? _focusRunStartedAt;
+  int _focusAccumulatedElapsedSeconds = 0;
   bool _isFocusRunning = false;
   String? _focusedTaskId;
   int _completedFocusSessionsToday = 0;
   int _focusMinutesToday = 0;
+  int _focusSecondsToday = 0;
   int _focusTasksCompletedToday = 0;
   int _currentSessionTasksCompleted = 0;
   final List<ReminderItem> _suppressedDuringFocus = [];
@@ -181,6 +183,10 @@ class AuraProvider extends ChangeNotifier {
   bool get isSpeechPaused => voiceService.isPaused;
   int get queuedSpeechCount => voiceService.queuedCount;
   SpeechErrorState? get lastSpeechError => voiceService.lastSpeechError;
+  KokoroReadinessState get kokoroReadiness => voiceService.kokoroReadiness;
+  double get kokoroDownloadProgress => voiceService.kokoroDownloadProgress;
+  String get kokoroStatusDetail => voiceService.kokoroStatusDetail;
+  bool get isKokoroDownloaded => voiceService.isKokoroDownloaded;
   bool get isListeningVoice => _isListeningVoice;
   String get voiceStatusMessage => _voiceStatusMessage;
   VoicePipelineStage _voicePipelineStage = VoicePipelineStage.idle;
@@ -195,9 +201,9 @@ class AuraProvider extends ChangeNotifier {
   GeminiModelCheckResult? get lastModelCheck => _lastModelCheck;
   bool _isCheckingGeminiModels = false;
   bool get isCheckingGeminiModels => _isCheckingGeminiModels;
-  bool get isDetoxColdTurkeyLocked =>
-      _detoxMode.isColdTurkeyLockedAt(DateTime.now());
-  String get detoxLockRemainingLabel =>
+  bool get isDetoxHardLocked =>
+      _detoxMode.isHardLockActiveAt(DateTime.now());
+  String get detoxHardLockRemainingLabel =>
       _detoxMode.formattedLockRemaining(DateTime.now());
   bool get isAppBackgrounded => _isAppBackgrounded;
   bool get isFocusSessionFullscreen => _isFocusSessionFullscreen;
@@ -241,10 +247,18 @@ class AuraProvider extends ChangeNotifier {
   List<FocusSessionRecord> get focusHistory => List.unmodifiable(_focusHistory);
   int get focusDurationSeconds => _focusDurationSeconds;
   int get focusRemainingSeconds => _focusRemainingSeconds;
+  int get focusActualElapsedSeconds {
+    final activeExtra = (_isFocusRunning && _focusRunStartedAt != null)
+        ? DateTime.now().difference(_focusRunStartedAt!).inSeconds
+        : 0;
+    return (_focusAccumulatedElapsedSeconds + activeExtra)
+        .clamp(0, _focusDurationSeconds);
+  }
   bool get isFocusRunning => _isFocusRunning;
   String? get focusedTaskId => _focusedTaskId;
   int get completedFocusSessionsToday => _completedFocusSessionsToday;
   int get focusMinutesToday => _focusMinutesToday;
+  int get focusSecondsToday => _focusSecondsToday;
   int get focusTasksCompletedToday => _focusTasksCompletedToday;
   bool get isSuppressingNotifications =>
       _isFocusRunning &&
@@ -375,9 +389,9 @@ class AuraProvider extends ChangeNotifier {
 
     _startAlarmClockTicker();
 
-    // If user is currently inside a Scheduled Cold-Turkey Detox window, enforce silently!
-    if (_detoxMode.isColdTurkeyLockedAt(DateTime.now())) {
-      await _activateColdTurkeyWindowSilently();
+    // If user is currently inside a Scheduled Hard Lock Detox window, enforce silently!
+    if (_detoxMode.isHardLockActiveAt(DateTime.now())) {
+      await _activateHardLockWindowSilently();
     }
 
     if (fetchLiveWeather) {
@@ -391,17 +405,35 @@ class AuraProvider extends ChangeNotifier {
       unawaited(syncCloudNow(silent: true));
     }
 
-    // Silently pre-warm Gemini Live WebSocket in the foreground ONLY if the
-    // user selected Gemini Live, saved a valid key, and enabled at least one toggle.
-    unawaited(_syncGeminiLivePrewarm());
+    // Preload & warm up on-demand Kokoro Studio Voice in its persistent isolate
+    // when installed & selected so playback is instant with zero cold-start delay.
+    unawaited(_syncKokoroPreload());
   }
 
-  Future<void> _syncGeminiLivePrewarm() async {
-    if (_isHydrating || !_isLoaded || _isAppBackgrounded) return;
-    await voiceService.prewarmGeminiLiveIfEligible(
-      _voicePrefs,
-      geminiApiKey: _aiSettings.geminiApiKey,
-    );
+  Future<void> _syncKokoroPreload() async {
+    if (_isHydrating || !_isLoaded) return;
+    await voiceService.syncKokoroPreload(_voicePrefs);
+  }
+
+  Future<bool> downloadKokoroPack({bool activateAfterDownload = true}) async {
+    final ok = await voiceService.downloadKokoroPack();
+    if (ok) {
+      if (activateAfterDownload && !_voicePrefs.voiceType.isKokoro) {
+        await setVoiceType(KoshiraVoiceType.kokoroFemale);
+      } else {
+        unawaited(_syncKokoroPreload());
+      }
+    }
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> deleteKokoroPack() async {
+    await voiceService.deleteKokoroPack();
+    if (_voicePrefs.voiceType.isKokoro) {
+      await setVoiceType(KoshiraVoiceType.deviceVoice);
+    }
+    notifyListeners();
   }
 
   String _formatTimerMMSS(int totalSeconds) {
@@ -432,7 +464,7 @@ class AuraProvider extends ChangeNotifier {
   void _handleOsBackgroundChanged(bool backgrounded) {
     _isAppBackgrounded = backgrounded;
     if (backgrounded) {
-      // CRITICAL: immediately stop FlutterTts + Gemini Live whenever minimized/backgrounded.
+      // CRITICAL: immediately stop FlutterTts + Kokoro playback whenever minimized/backgrounded.
       unawaited(voiceService.setLifecycleMuted(true));
       if (_isFocusRunning && !_skipFloatingOverlay) {
         unawaited(
@@ -445,15 +477,17 @@ class AuraProvider extends ChangeNotifier {
     } else {
       unawaited(voiceService.setLifecycleMuted(false));
       unawaited(OsOverlayBridge.hideFloatingTimer());
-      unawaited(_syncGeminiLivePrewarm());
+      if (_isFocusRunning) {
+        _syncFocusRemainingFromWallClock();
+      }
+      unawaited(_syncKokoroPreload());
     }
     notifyListeners();
   }
 
   /// Coordinates OS lifecycle transitions (Android/iOS backgrounding & Windows minimize).
-  /// Immediately stops FlutterTts, stops audio playback & closes Gemini Live WebSocket on
-  /// pause/inactive/hidden/detach; silently pre-warms again on resume if enabled
-  /// (and strictly NEVER auto-speaks on resume).
+  /// Immediately stops active playback on pause/inactive/hidden/detach;
+  /// resyncs accurate Focus wall-clock elapsed seconds on resume (and NEVER auto-speaks).
   Future<void> handleAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.detached) {
       await voiceService.setLifecycleMuted(true);
@@ -471,11 +505,12 @@ class AuraProvider extends ChangeNotifier {
     } else if (state == AppLifecycleState.resumed) {
       await voiceService.setLifecycleMuted(false);
       _handleOsBackgroundChanged(false);
-      unawaited(_syncGeminiLivePrewarm());
     }
   }
 
-  Future<void> handleMemoryPressure() async {}
+  Future<void> handleMemoryPressure() async {
+    await voiceService.kokoro.releaseEngine(keepDiskCache: true);
+  }
 
   Future<void> _loadOrSeedData() async {
     final prefs = await _storage.loadPrefs();
@@ -494,6 +529,8 @@ class AuraProvider extends ChangeNotifier {
       _useFahrenheit = prefs['useFahrenheit'] as bool? ?? true;
       _completedFocusSessionsToday = prefs['focusSessions'] as int? ?? 0;
       _focusMinutesToday = prefs['focusMinutes'] as int? ?? 0;
+      _focusSecondsToday =
+          prefs['focusSeconds'] as int? ?? (_focusMinutesToday * 60);
       _focusTasksCompletedToday = prefs['focusTasksCompleted'] as int? ?? 0;
       _skipFloatingOverlay = prefs['skipFloatingOverlay'] as bool? ?? false;
     }
@@ -1233,10 +1270,10 @@ class AuraProvider extends ChangeNotifier {
         }
       }
 
-      // Enforce Scheduled Cold-Turkey Lock automatically whenever entering the window
-      if (_detoxMode.isColdTurkeyLockedAt(now) &&
+      // Enforce Scheduled Hard Lock automatically whenever entering the window
+      if (_detoxMode.isHardLockActiveAt(now) &&
           _detoxMode.status != DetoxStatus.active) {
-        unawaited(_activateColdTurkeyWindowSilently());
+        unawaited(_activateHardLockWindowSilently());
       }
     });
   }
@@ -1304,13 +1341,13 @@ class AuraProvider extends ChangeNotifier {
     );
   }
 
-  // --- Unified Voice System (Gemini Multimodal Live BYOK + Device Voice Default) ---
+  // --- Unified Voice System (Device Voice Default + On-Demand Instant 2-Voice Kokoro, ZERO Fallback) ---
 
   Future<void> updateVoicePrefs(KoshiraVoiceSettings next) async {
     _voicePrefs = next;
     notifyListeners();
     await _storage.saveKoshiraVoice(_voicePrefs.toJson());
-    unawaited(_syncGeminiLivePrewarm());
+    unawaited(_syncKokoroPreload());
   }
 
   Future<void> setVoiceType(KoshiraVoiceType type) async {
@@ -1332,7 +1369,6 @@ class AuraProvider extends ChangeNotifier {
     return voiceService.speak(
       text,
       _voicePrefs,
-      geminiApiKey: GeminiLiveService.sanitizeApiKey(_aiSettings.geminiApiKey),
       enqueue: enqueue,
       sourceTag: sourceTag,
     );
@@ -1345,23 +1381,18 @@ class AuraProvider extends ChangeNotifier {
 
   Future<void> retryLastSpeech() => voiceService.retryLast(
         overrideSettings: _voicePrefs,
-        overrideGeminiKey: _aiSettings.geminiApiKey,
       );
 
   Future<void> switchToDeviceVoiceAndRetry() async {
     await setVoiceType(KoshiraVoiceType.deviceVoice);
     await voiceService.retryLast(
       overrideSettings: _voicePrefs,
-      overrideGeminiKey: '',
     );
   }
 
   void dismissSpeechError() => voiceService.clearError();
 
-  Future<void> previewVoice() => voiceService.preview(
-        _voicePrefs,
-        geminiApiKey: _aiSettings.geminiApiKey,
-      );
+  Future<void> previewVoice() => voiceService.preview(_voicePrefs);
 
   Future<void> speakMorningBriefing() =>
       speakText(currentBriefingText, sourceTag: 'morning_briefing');
@@ -1410,7 +1441,7 @@ class AuraProvider extends ChangeNotifier {
     );
   }
 
-  // --- Push-to-Talk Voice Command Capture (Gemini Live BYOK or Native OS STT) ---
+  // --- Push-to-Talk Voice Command Capture (Native OS STT) ---
 
   Future<bool> requestVoiceAndSpeechPermissions() async {
     final granted = await DeviceBridge.requestVoicePermissions();
@@ -1426,11 +1457,7 @@ class AuraProvider extends ChangeNotifier {
     return granted;
   }
 
-  /// Active Push-to-Talk only (zero always-on wake-word mic listening).
-  /// - If Gemini Live BYOK is selected with a valid key: opens an active Gemini
-  ///   Multimodal Live WebSocket turn and falls back automatically on 429/error.
-  /// - Otherwise (Default): uses native OS Push-to-Talk STT (`DeviceBridge.listenOnce`)
-  ///   and Device Voice (`flutter_tts`).
+  /// Active Push-to-Talk via native OS Speech Recognition (zero always-on mic).
   Future<String?> captureVoiceCommand({bool requireWakePhrase = false}) async {
     if (_isListeningVoice) return null;
     if (!_permissions.microphoneEnabled ||
@@ -1447,55 +1474,10 @@ class AuraProvider extends ChangeNotifier {
     await voiceService.stop();
     _isListeningVoice = true;
     _voicePipelineStage = VoicePipelineStage.listening;
-    _voiceStatusMessage = _voicePrefs.voiceType.isGeminiLive
-        ? 'Gemini Live active session... speak your productivity command'
-        : 'Listening via OS Speech Recognition... speak now';
+    _voiceStatusMessage = 'Listening via OS Speech Recognition... speak now';
     notifyListeners();
 
     try {
-      if (_voicePrefs.voiceType.isGeminiLive &&
-          _aiSettings.geminiApiKey.trim().isNotEmpty) {
-        final ctx =
-            'Open tasks: ${_todos.where((t) => !t.isCompleted).length}. '
-            'Today events: ${todayEvents.length}. '
-            'Research project: ${_researchMode.currentProject}. '
-            'Detox status: ${_detoxMode.status.label}.';
-        final liveRes = await voiceService.geminiLive.runPushToTalkSession(
-          apiKey: _aiSettings.geminiApiKey.trim(),
-          voiceChoice: _voicePrefs.voiceChoice,
-          workspaceContext: ctx,
-          onMicLevel: (lvl) {
-            _micActivityLevel = lvl;
-            notifyListeners();
-          },
-        );
-        if (liveRes.success) {
-          if (liveRes.transcript.isNotEmpty) {
-            _chatMessages.add(
-              AiChatMessage(
-                id: _uuid.v4(),
-                isUser: false,
-                text: liveRes.transcript,
-                providerLabel: 'Gemini Live (BYOK)',
-                actionBadge: 'Live Voice',
-                createdAt: DateTime.now(),
-              ),
-            );
-          }
-          if (liveRes.audioWavPath != null) {
-            _voicePipelineStage = VoicePipelineStage.speaking;
-            notifyListeners();
-            await DeviceBridge.playWavFile(liveRes.audioWavPath!);
-          }
-          _voiceStatusMessage = 'Gemini Live turn complete.';
-          return liveRes.transcript;
-        }
-        // Graceful fallback notice to native OS Push-to-Talk + Device Voice
-        _voiceStatusMessage = liveRes.error ??
-            'Gemini Live unavailable — falling back to Device Voice.';
-        notifyListeners();
-      }
-
       final transcript = await DeviceBridge.listenOnce(
         prompt: 'Speak a Koshira productivity command...',
       );
@@ -1516,7 +1498,6 @@ class AuraProvider extends ChangeNotifier {
   }
 
   Future<void> stopActiveVoiceCapture() async {
-    await voiceService.geminiLive.closeSession();
     _isListeningVoice = false;
     _micActivityLevel = 0.0;
     _voicePipelineStage = VoicePipelineStage.idle;
@@ -1676,18 +1657,22 @@ class AuraProvider extends ChangeNotifier {
   }
 
   Future<bool> updateDetoxConfig({
+    bool? allowlistMode,
+    List<String>? allowedApps,
     List<String>? blockedApps,
     List<String>? blockedWebsites,
     String? focusGoal,
     int? durationMinutes,
     DetoxBlockMode? blockMode,
   }) async {
-    // Scheduled Cold-Turkey Lock: refuse blocklist or mode edits while locked!
-    if (isDetoxColdTurkeyLocked) {
+    // Scheduled Hard Lock: strictly refuse allowlist, blocklist, or mode edits while locked!
+    if (isDetoxHardLocked) {
       return false;
     }
     final nextMins = durationMinutes ?? _detoxMode.configuredMinutes;
     _detoxMode = _detoxMode.copyWith(
+      allowlistMode: allowlistMode ?? _detoxMode.allowlistMode,
+      allowedApps: allowedApps ?? _detoxMode.allowedApps,
       blockedApps: blockedApps ?? _detoxMode.blockedApps,
       blockedWebsites: blockedWebsites ?? _detoxMode.blockedWebsites,
       currentFocusGoal: focusGoal ?? _detoxMode.currentFocusGoal,
@@ -1711,8 +1696,8 @@ class AuraProvider extends ChangeNotifier {
     int? endHour,
     int? endMinute,
   }) async {
-    // Cannot disable or alter Cold-Turkey schedule while actively locked!
-    if (isDetoxColdTurkeyLocked) {
+    // Cannot disable or alter Scheduled Hard Lock while actively locked!
+    if (isDetoxHardLocked) {
       return false;
     }
     _detoxMode = _detoxMode.copyWith(
@@ -1725,13 +1710,13 @@ class AuraProvider extends ChangeNotifier {
     );
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
-    if (_detoxMode.isColdTurkeyLockedAt(DateTime.now())) {
-      await _activateColdTurkeyWindowSilently();
+    if (_detoxMode.isHardLockActiveAt(DateTime.now())) {
+      await _activateHardLockWindowSilently();
     }
     return true;
   }
 
-  Future<void> _activateColdTurkeyWindowSilently() async {
+  Future<void> _activateHardLockWindowSilently() async {
     final remSecs = _detoxMode
         .remainingLockDuration(DateTime.now())
         .inSeconds
@@ -1754,7 +1739,10 @@ class AuraProvider extends ChangeNotifier {
     ];
     await OsOverlayBridge.syncDetoxNativeConfig(
       active: _detoxMode.status == DetoxStatus.active,
+      allowlistMode: _detoxMode.allowlistMode,
+      allowedApps: _detoxMode.allowedApps,
       blockedTokens: tokens,
+      hardLockActive: isDetoxHardLocked,
       goal: _detoxMode.currentFocusGoal,
     );
   }
@@ -1767,7 +1755,7 @@ class AuraProvider extends ChangeNotifier {
     notifyListeners();
     await _storage.saveDetoxMode(_detoxMode.toJson());
     final msg = _detoxMode.blockMode == DetoxBlockMode.hardBlock
-        ? 'Detox Mode active. You committed to this focus session. Stay on track and return to your goal.'
+        ? 'Hard Lock Mode active. You committed to this focus session. Stay on track and return to your goal.'
         : 'Detox Mode active. Stay focused. Your future self will thank you.';
     unawaited(announceDetoxMessage(msg));
   }
@@ -1797,7 +1785,7 @@ class AuraProvider extends ChangeNotifier {
 
   Future<bool> pauseDetoxSession() async {
     if (_detoxMode.status != DetoxStatus.active) return false;
-    if (isDetoxColdTurkeyLocked) return false;
+    if (isDetoxHardLocked) return false;
     _detoxTimer?.cancel();
     _detoxMode = _detoxMode.copyWith(status: DetoxStatus.paused);
     notifyListeners();
@@ -1820,8 +1808,8 @@ class AuraProvider extends ChangeNotifier {
   }
 
   Future<bool> stopDetoxSession({bool completed = false}) async {
-    // Scheduled Cold-Turkey Lock: refuse early cancellation until timeframe expires!
-    if (!completed && isDetoxColdTurkeyLocked) {
+    // Scheduled Hard Lock: strictly refuse early cancellation until timeframe expires!
+    if (!completed && isDetoxHardLocked) {
       return false;
     }
     _detoxTimer?.cancel();
@@ -1844,7 +1832,9 @@ class AuraProvider extends ChangeNotifier {
           id: _uuid.v4(),
           focusGoal: _detoxMode.currentFocusGoal,
           durationMinutes: elapsedMins.clamp(1, 360),
-          blockedAppsCount: _detoxMode.blockedApps.length,
+          blockedAppsCount: _detoxMode.allowlistMode
+              ? _detoxMode.allowedApps.length
+              : _detoxMode.blockedApps.length,
           blockedWebsitesCount: _detoxMode.blockedWebsites.length,
           completedAt: DateTime.now(),
         ),
@@ -1886,7 +1876,8 @@ class AuraProvider extends ChangeNotifier {
         _detoxPollCounter++;
         // Poll active foreground window every 2 seconds (works even when Koshira is minimized!)
         if (_detoxPollCounter % 2 == 0 &&
-            (_detoxMode.blockedApps.isNotEmpty ||
+            (_detoxMode.allowlistMode ||
+                _detoxMode.blockedApps.isNotEmpty ||
                 _detoxMode.blockedWebsites.isNotEmpty) &&
             (_detoxSoftGraceUntil == null ||
                 DateTime.now().isAfter(_detoxSoftGraceUntil!))) {
@@ -1897,25 +1888,46 @@ class AuraProvider extends ChangeNotifier {
     });
   }
 
-  static String? matchBlockedTarget({
+  static bool isWindowsSystemEssential(String exeNorm) {
+    if (exeNorm.isEmpty) return true;
+    const essentials = {
+      'koshira',
+      'auraday',
+      'explorer',
+      'shellexperiencehost',
+      'searchhost',
+      'searchapp',
+      'startmenuexperiencehost',
+      'lockapp',
+      'dwm',
+      'applicationframehost',
+      'systemsettings',
+      'taskmgr',
+      'textinputhost',
+      'conhost',
+      'csrss',
+    };
+    return essentials.contains(exeNorm);
+  }
+
+  /// Determines whether the foreground process should be blocked under either
+  /// Allowlist Hard Lock (everything NOT in [allowedApps] is locked) or
+  /// traditional blocklist mode.
+  static String? matchDetoxEnforcementTarget({
     required String exeName,
     required String windowTitle,
-    required List<String> blockedApps,
-    required List<String> blockedWebsites,
+    bool allowlistMode = false,
+    List<String> allowedApps = const [],
+    List<String> blockedApps = const [],
+    List<String> blockedWebsites = const [],
   }) {
     final exeNorm = exeName
         .toLowerCase()
         .replaceAll('.exe', '')
         .replaceAll(RegExp(r'[^a-z0-9]+'), '');
     final titleLower = windowTitle.toLowerCase();
-    for (final app in blockedApps) {
-      final token =
-          app.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '').trim();
-      if (token.length < 3) continue;
-      if (exeNorm.contains(token) || titleLower.contains(app.toLowerCase())) {
-        return app;
-      }
-    }
+
+    // Website blocklist always applies (even if a browser is allowlisted).
     for (final site in blockedWebsites) {
       final clean = site
           .toLowerCase()
@@ -1931,6 +1943,35 @@ class AuraProvider extends ChangeNotifier {
         return site;
       }
     }
+
+    if (allowlistMode) {
+      if (isWindowsSystemEssential(exeNorm)) return null;
+      for (final allowed in allowedApps) {
+        final token = allowed
+            .toLowerCase()
+            .replaceAll('.exe', '')
+            .replaceAll(RegExp(r'[^a-z0-9]+'), '')
+            .trim();
+        if (token.length < 2) continue;
+        if (exeNorm.contains(token) ||
+            token.contains(exeNorm) ||
+            titleLower.contains(allowed.toLowerCase())) {
+          return null;
+        }
+      }
+      return exeName.replaceAll('.exe', '').trim().isNotEmpty
+          ? exeName.replaceAll('.exe', '').trim()
+          : windowTitle;
+    }
+
+    for (final app in blockedApps) {
+      final token =
+          app.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '').trim();
+      if (token.length < 3) continue;
+      if (exeNorm.contains(token) || titleLower.contains(app.toLowerCase())) {
+        return app;
+      }
+    }
     return null;
   }
 
@@ -1944,9 +1985,11 @@ class AuraProvider extends ChangeNotifier {
     // 1. Native Windows foreground window check (works even when minimized!)
     final fg = await OsOverlayBridge.getForegroundProcessInfo();
     if (!fg.isEmpty) {
-      final matched = matchBlockedTarget(
+      final matched = matchDetoxEnforcementTarget(
         exeName: fg.exeName,
         windowTitle: fg.windowTitle,
+        allowlistMode: _detoxMode.allowlistMode,
+        allowedApps: _detoxMode.allowedApps,
         blockedApps: _detoxMode.blockedApps,
         blockedWebsites: _detoxMode.blockedWebsites,
       );
@@ -1958,7 +2001,7 @@ class AuraProvider extends ChangeNotifier {
         notifyListeners();
         await _storage.saveDetoxMode(_detoxMode.toJson());
         final msg =
-            'Stay focused on "${_detoxMode.currentFocusGoal}". Closing $matched automatically.';
+            'Hard Lock active — stay focused on "${_detoxMode.currentFocusGoal}". Closing $matched automatically.';
         final shownNative = await OsOverlayBridge.showDetoxCountdownAndKill(
           pid: fg.pid,
           targetName: matched,
@@ -1973,7 +2016,9 @@ class AuraProvider extends ChangeNotifier {
     }
 
     // 2. Fallback desktop process scan when foreground hook is unavailable
-    if (_activeDetoxBlockedTarget == null && _detoxMode.blockedApps.isNotEmpty) {
+    if (!_detoxMode.allowlistMode &&
+        _activeDetoxBlockedTarget == null &&
+        _detoxMode.blockedApps.isNotEmpty) {
       final hit = await DeviceBridge.detectRunningBlockedApp(
         _detoxMode.blockedApps,
       );
@@ -2705,6 +2750,8 @@ class AuraProvider extends ChangeNotifier {
   void setFocusPhase(FocusPhase phase, {int? customMinutes}) {
     _focusTimer?.cancel();
     _isFocusRunning = false;
+    _focusRunStartedAt = null;
+    _focusAccumulatedElapsedSeconds = 0;
     _focusPhase = phase;
     final mins = customMinutes ??
         switch (phase) {
@@ -2725,14 +2772,34 @@ class AuraProvider extends ChangeNotifier {
           ? _focusSettings.deepWorkMinutes
           : task.estimatedMinutes.clamp(15, 50);
       _focusPhase = FocusPhase.focus;
+      _focusRunStartedAt = null;
+      _focusAccumulatedElapsedSeconds = 0;
       _focusDurationSeconds = mins * 60;
       _focusRemainingSeconds = _focusDurationSeconds;
     }
     notifyListeners();
   }
 
+  void _syncFocusRemainingFromWallClock() {
+    final elapsed = focusActualElapsedSeconds;
+    _focusRemainingSeconds = (_focusDurationSeconds - elapsed).clamp(0, _focusDurationSeconds);
+    if (_focusRemainingSeconds <= 0 && _isFocusRunning) {
+      unawaited(completeCurrentFocusBlock(elapsedSecondsOverride: _focusDurationSeconds));
+    }
+  }
+
   void toggleFocusTimer() {
     if (_isFocusRunning) {
+      // Accumulate exact wall-clock elapsed seconds before pausing
+      if (_focusRunStartedAt != null) {
+        _focusAccumulatedElapsedSeconds = (_focusAccumulatedElapsedSeconds +
+                DateTime.now().difference(_focusRunStartedAt!).inSeconds)
+            .clamp(0, _focusDurationSeconds);
+        _focusRunStartedAt = null;
+      }
+      _focusRemainingSeconds =
+          (_focusDurationSeconds - _focusAccumulatedElapsedSeconds)
+              .clamp(0, _focusDurationSeconds);
       _focusTimer?.cancel();
       _isFocusRunning = false;
       _releaseSuppressedNotifications();
@@ -2741,13 +2808,18 @@ class AuraProvider extends ChangeNotifier {
       return;
     }
     _breakReminderPending = false;
+    _focusRunStartedAt = DateTime.now();
     _isFocusRunning = true;
     notifyListeners();
     _focusTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (_focusRemainingSeconds <= 1) {
-        unawaited(completeCurrentFocusBlock());
+      final elapsed = focusActualElapsedSeconds;
+      final remaining = (_focusDurationSeconds - elapsed).clamp(0, _focusDurationSeconds);
+      if (remaining <= 0) {
+        unawaited(
+          completeCurrentFocusBlock(elapsedSecondsOverride: _focusDurationSeconds),
+        );
       } else {
-        _focusRemainingSeconds--;
+        _focusRemainingSeconds = remaining;
         if (_isAppBackgrounded && !_skipFloatingOverlay) {
           unawaited(
             OsOverlayBridge.updateFloatingTimer(
@@ -2761,68 +2833,81 @@ class AuraProvider extends ChangeNotifier {
     });
   }
 
-  /// Completes the active research/focus block, logs session metrics, releases
-  /// suppressed notifications, hides OS floating overlay, and triggers Break Reminder.
-  Future<void> completeCurrentFocusBlock() async {
+  /// Completes the active research/focus block using ONLY the actual active
+  /// elapsed duration (never the planned total duration when ended early!),
+  /// logs accurate session metrics, releases suppressed notifications, hides
+  /// OS floating overlay, and triggers Break Reminder when applicable.
+  Future<void> completeCurrentFocusBlock({int? elapsedSecondsOverride}) async {
+    final actualSeconds =
+        (elapsedSecondsOverride ?? focusActualElapsedSeconds)
+            .clamp(0, _focusDurationSeconds);
     _focusTimer?.cancel();
     _isFocusRunning = false;
+    _focusRunStartedAt = null;
+    _focusAccumulatedElapsedSeconds = 0;
     _focusRemainingSeconds = 0;
     unawaited(OsOverlayBridge.hideFloatingTimer());
 
     if (_focusPhase == FocusPhase.focus) {
-      final completedMins = (_focusDurationSeconds / 60).round().clamp(1, 180);
-      _completedFocusSessionsToday++;
-      _focusMinutesToday += completedMins;
-      final activeTask = focusedTask;
-      _focusHistory.insert(
-        0,
-        FocusSessionRecord(
-          id: _uuid.v4(),
-          mode: _focusSettings.mode,
-          durationMinutes: completedMins,
-          taskId: activeTask?.id,
-          taskTitle: activeTask?.title,
-          tasksCompletedCount: _currentSessionTasksCompleted,
-          completedAt: DateTime.now(),
-        ),
-      );
-      if (_focusHistory.length > 20) {
-        _focusHistory = _focusHistory.take(20).toList();
-      }
-      if (_isActiveSessionResearch) {
-        final nextResearchHistory =
-            List<ResearchSessionRecord>.from(_researchMode.history)
-              ..insert(
-                0,
-                ResearchSessionRecord(
-                  id: _uuid.v4(),
-                  projectName: _researchMode.currentProject,
-                  goal: _researchMode.currentGoal,
-                  durationMinutes: completedMins,
-                  milestonesCompleted: _researchMode.milestones
-                      .where((m) => m.isCompleted)
-                      .length,
-                  completedAt: DateTime.now(),
-                ),
-              );
-        if (nextResearchHistory.length > 25) {
-          nextResearchHistory.removeRange(25, nextResearchHistory.length);
-        }
-        _researchMode = _researchMode.copyWith(
-          focusMinutesToday: _researchMode.focusMinutesToday + completedMins,
-          focusMinutesThisWeek:
-              _researchMode.focusMinutesThisWeek + completedMins,
-          lastSessionAt: DateTime.now(),
-          history: nextResearchHistory,
+      final actualMinutes = actualSeconds ~/ 60;
+      if (actualSeconds > 0) {
+        _completedFocusSessionsToday++;
+        _focusSecondsToday += actualSeconds;
+        _focusMinutesToday = _focusSecondsToday ~/ 60;
+        final activeTask = focusedTask;
+        _focusHistory.insert(
+          0,
+          FocusSessionRecord(
+            id: _uuid.v4(),
+            mode: _focusSettings.mode,
+            durationMinutes: actualMinutes,
+            durationSeconds: actualSeconds,
+            taskId: activeTask?.id,
+            taskTitle: activeTask?.title,
+            tasksCompletedCount: _currentSessionTasksCompleted,
+            completedAt: DateTime.now(),
+          ),
         );
-        await _storage.saveResearchMode(_researchMode.toJson());
+        if (_focusHistory.length > 20) {
+          _focusHistory = _focusHistory.take(20).toList();
+        }
+        if (_isActiveSessionResearch) {
+          final nextResearchHistory =
+              List<ResearchSessionRecord>.from(_researchMode.history)
+                ..insert(
+                  0,
+                  ResearchSessionRecord(
+                    id: _uuid.v4(),
+                    projectName: _researchMode.currentProject,
+                    goal: _researchMode.currentGoal,
+                    durationMinutes: actualMinutes,
+                    durationSeconds: actualSeconds,
+                    milestonesCompleted: _researchMode.milestones
+                        .where((m) => m.isCompleted)
+                        .length,
+                    completedAt: DateTime.now(),
+                  ),
+                );
+          if (nextResearchHistory.length > 25) {
+            nextResearchHistory.removeRange(25, nextResearchHistory.length);
+          }
+          _researchMode = _researchMode.copyWith(
+            focusMinutesToday: _researchMode.focusMinutesToday + actualMinutes,
+            focusMinutesThisWeek:
+                _researchMode.focusMinutesThisWeek + actualMinutes,
+            lastSessionAt: DateTime.now(),
+            history: nextResearchHistory,
+          );
+          await _storage.saveResearchMode(_researchMode.toJson());
+        }
       }
       _isFocusSessionFullscreen = false;
       _currentSessionTasksCompleted = 0;
 
       _releaseSuppressedNotifications();
 
-      final isLongBreak = _completedFocusSessionsToday % 4 == 0;
+      final isLongBreak =
+          _completedFocusSessionsToday > 0 && _completedFocusSessionsToday % 4 == 0;
       final breakMins = isLongBreak
           ? _focusSettings.longBreakMinutes
           : _focusSettings.shortBreakMinutes;
@@ -2830,10 +2915,13 @@ class AuraProvider extends ChangeNotifier {
       _focusDurationSeconds = breakMins * 60;
       _focusRemainingSeconds = _focusDurationSeconds;
 
-      if (_focusSettings.enableBreakReminders) {
+      if (_focusSettings.enableBreakReminders && actualSeconds > 0) {
+        final elapsedLabel = actualSeconds < 60
+            ? '$actualSeconds-second'
+            : '$actualMinutes-minute';
         _breakReminderPending = true;
         _breakReminderMessage =
-            'Great $completedMins-minute Research session! Take a $breakMins-minute break to stretch and hydrate.';
+            'Logged $elapsedLabel Research session! Take a $breakMins-minute break to stretch and hydrate.';
         unawaited(
           announceResearchSession(
             _breakReminderMessage,
@@ -2923,6 +3011,8 @@ class AuraProvider extends ChangeNotifier {
   void resetFocusTimer() {
     _focusTimer?.cancel();
     _isFocusRunning = false;
+    _focusRunStartedAt = null;
+    _focusAccumulatedElapsedSeconds = 0;
     _focusRemainingSeconds = _focusDurationSeconds;
     _releaseSuppressedNotifications();
     notifyListeners();
@@ -2973,6 +3063,7 @@ class AuraProvider extends ChangeNotifier {
       'useFahrenheit': _useFahrenheit,
       'focusSessions': _completedFocusSessionsToday,
       'focusMinutes': _focusMinutesToday,
+      'focusSeconds': _focusSecondsToday,
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
       'skipFloatingOverlay': _skipFloatingOverlay,
@@ -3060,6 +3151,7 @@ class AuraProvider extends ChangeNotifier {
       'useFahrenheit': _useFahrenheit,
       'focusSessions': _completedFocusSessionsToday,
       'focusMinutes': _focusMinutesToday,
+      'focusSeconds': _focusSecondsToday,
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
       'skipFloatingOverlay': _skipFloatingOverlay,
@@ -3345,7 +3437,7 @@ class AuraProvider extends ChangeNotifier {
   // --- Multi-Provider AI Assistant ---
 
   Future<void> updateAiSettings(AiSettings next) async {
-    final sanitizedKey = GeminiLiveService.sanitizeApiKey(next.geminiApiKey);
+    final sanitizedKey = SecureKeyStorage.sanitizeApiKey(next.geminiApiKey);
     final cleanedNext = next.copyWith(geminiApiKey: sanitizedKey);
     final prevKey = _aiSettings.geminiApiKey;
     _aiSettings = cleanedNext;
@@ -3354,7 +3446,6 @@ class AuraProvider extends ChangeNotifier {
       await _secureKeys.writeGeminiApiKey(sanitizedKey);
     }
     await _storage.saveAiSettings(_aiSettings.toJson());
-    unawaited(_syncGeminiLivePrewarm());
   }
 
   Future<AiAssistantResponse> runAiAction(

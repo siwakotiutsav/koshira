@@ -1,0 +1,89 @@
+import '../models/models.dart';
+
+class KokoroSynthesisResult {
+  final bool success;
+  final String? wavPath;
+  final int synthesisMs;
+  final double durationSec;
+  final int sampleRate;
+  final bool fromCache;
+  final String? error;
+
+  const KokoroSynthesisResult({
+    required this.success,
+    this.wavPath,
+    this.synthesisMs = 0,
+    this.durationSec = 0,
+    this.sampleRate = 24000,
+    this.fromCache = false,
+    this.error,
+  });
+}
+
+class KokoroTtsService {
+  static const int femaleSpeakerId = 3; // af_heart
+  static const int maleSpeakerId = 16; // am_michael
+
+  static int speakerIdFor(KoshiraVoiceType voiceType) =>
+      voiceType == KoshiraVoiceType.kokoroMale
+          ? maleSpeakerId
+          : femaleSpeakerId;
+
+  static const List<String> commonCues = [
+    'Good morning.',
+    'Focus session started.',
+    'Research session started.',
+    'Great work! Take a short break.',
+    'Stay focused. Return to your goal.',
+  ];
+
+  final Future<String> Function()? baseDirProvider;
+  final Future<KokoroSynthesisResult> Function(
+    String text,
+    KoshiraVoiceType voiceType,
+    double speed,
+  )? testSynthOverride;
+
+  KokoroTtsService({
+    this.baseDirProvider,
+    this.testSynthOverride,
+  });
+
+  KokoroReadinessState get readiness => KokoroReadinessState.notInstalled;
+  double get downloadProgress => 0.0;
+  String get statusDetail => 'Studio Voice (Kokoro) is not supported on Web.';
+  bool get isEngineLoaded => false;
+  bool get isDownloaded => false;
+  int get cacheHitCount => 0;
+
+  void Function()? onStateChanged;
+
+  Future<bool> checkInstalled() async => false;
+
+  Future<bool> downloadPack({
+    void Function(double progress, String status)? onProgress,
+  }) async =>
+      false;
+
+  Future<void> deletePack() async {}
+
+  Future<bool> preload({
+    required KoshiraVoiceType voiceType,
+    bool warmCommonCues = true,
+  }) async =>
+      false;
+
+  Future<KokoroSynthesisResult> synthesizeToWav({
+    required String text,
+    required KoshiraVoiceType voiceType,
+    double speed = 1.0,
+  }) async =>
+      const KokoroSynthesisResult(
+        success: false,
+        error: 'Kokoro Studio Voice requires native Android, iOS, Windows, macOS, or Linux.',
+      );
+
+  Future<void> releaseEngine({bool keepDiskCache = true}) async {}
+
+  Future<void> dispose() async {}
+}

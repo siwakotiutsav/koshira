@@ -1,41 +1,39 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import '../models/models.dart';
 import 'device_bridge.dart';
-import 'gemini_live_service.dart';
+import 'kokoro_tts_service.dart';
 
 class SpeechRequest {
   final String text;
   final KoshiraVoiceSettings settings;
-  final String geminiApiKey;
   final String sourceTag;
 
   const SpeechRequest({
     required this.text,
     required this.settings,
-    this.geminiApiKey = '',
     this.sourceTag = 'general',
   });
 }
 
-/// Lean, zero-bloat centralized single-speaker Speech Manager for Koshira v4.5:
-/// - **Option 1 — Gemini Multimodal Live API (BYOK):** Push-to-talk / active
-///   session audio over WebSockets using the user's own API key from secure
-///   storage, with graceful HTTP 429 / connection error notice and automatic
-///   fallback to Device Voice.
-/// - **Option 2 — Device Voice (Default / Fallback):** `flutter_tts` choosing
-///   the highest-quality installed natural/enhanced OS voice on Android & Windows SAPI.
-/// - Strictly event-driven — never runs background preloading, LRU WAV caches,
-///   or startup auto-speech.
+/// Centralized single-speaker Speech Manager for Koshira v5.0:
+/// - **Option 1 (Default):** OS / NPU Device Voice (`flutter_tts`) selecting the
+///   highest-quality installed natural/enhanced voice on Android & Windows SAPI.
+/// - **Option 2 (On-Demand Studio Voice — Kokoro):** Preloaded 2-voice Kokoro
+///   ONNX engine (`af_heart` Female / `am_michael` Male) kept warm in a dedicated
+///   worker isolate for instant zero-delay playback.
+/// - **STRICT ZERO FALLBACK:** When Kokoro is selected, ONLY Kokoro speaks —
+///   never silently falls back to `flutter_tts` or another voice engine.
 class SpeechManager {
   final FlutterTts _deviceTts = FlutterTts();
-  final GeminiLiveService geminiLive;
+  final KokoroTtsService kokoro;
 
-  SpeechManager({GeminiLiveService? geminiLive})
-      : geminiLive = geminiLive ?? GeminiLiveService.shared;
+  SpeechManager({KokoroTtsService? kokoro})
+      : kokoro = kokoro ?? KokoroTtsService() {
+    this.kokoro.onStateChanged = () => onStateChanged?.call();
+  }
 
   final Queue<SpeechRequest> _queue = Queue<SpeechRequest>();
   bool _deviceTtsInitialized = false;
@@ -45,11 +43,11 @@ class SpeechManager {
   bool _isLifecycleMuted = false;
   int _generation = 0;
 
-  String _activeVoiceLabel = 'Device Voice';
-  String _lastUsedEngine = 'Device Voice (OS Natural)';
-  String _lastDiagnostic = 'Ready · Device Voice (zero background overhead)';
+  String _activeVoiceLabel = 'OS / Device Voice';
+  String _lastUsedEngine = 'OS / Device Voice';
+  String _lastDiagnostic = 'Ready · OS / Device Voice';
   String _lastSpokenText = '';
-  bool _usedFallbackOnLastSpeech = false;
+  bool _deviceTtsInvokedOnLastSpeech = false;
   List<Map<String, String>> _cachedDeviceVoices = [];
   SpeechErrorState? _lastError;
   SpeechRequest? _lastRequest;
@@ -65,8 +63,11 @@ class SpeechManager {
   String get lastUsedEngine => _lastUsedEngine;
   String get lastDiagnostic => _lastDiagnostic;
   String get lastSpokenText => _lastSpokenText;
-  bool get usedFallbackOnLastSpeech => _usedFallbackOnLastSpeech;
+  bool get deviceTtsInvokedOnLastSpeech => _deviceTtsInvokedOnLastSpeech;
   SpeechErrorState? get lastError => _lastError;
+  KokoroReadinessState get kokoroReadiness => kokoro.readiness;
+  double get kokoroDownloadProgress => kokoro.downloadProgress;
+  String get kokoroStatusDetail => kokoro.statusDetail;
 
   static const _femaleNames = [
     'aria',
@@ -82,34 +83,39 @@ class SpeechManager {
     'moira',
     'tessa',
     'siri',
+    'female',
     'zira',
     'hazel',
     'susan',
-    'tpf',
-    'sfg',
-    'female',
+    'libby',
+    'sonia',
+    'michelle',
+    'en-us-x-sfg',
+    'en-us-x-tpf',
+    'en-us-x-iob',
+    'en-us-x-iog',
   ];
 
   static const _maleNames = [
-    'guy',
     'andrew',
+    'guy',
     'brian',
-    'davis',
-    'steffan',
     'christopher',
+    'eric',
+    'roger',
+    'ryan',
     'daniel',
-    'aaron',
-    'evan',
     'alex',
-    'nathan',
+    'aaron',
     'arthur',
     'oliver',
-    'david',
-    'george',
-    'mark',
-    'tpd',
-    'iol',
     'male',
+    'david',
+    'mark',
+    'george',
+    'en-us-x-iom',
+    'en-us-x-iol',
+    'en-us-x-tpd',
   ];
 
   static int scoreVoice({
@@ -117,41 +123,39 @@ class SpeechManager {
     required String locale,
     required KoshiraVoiceChoice choice,
   }) {
-    final n = name.toLowerCase();
-    final l = locale.toLowerCase();
+    final lowerName = name.toLowerCase();
+    final lowerLoc = locale.toLowerCase();
     int score = 0;
 
-    if (l.startsWith('en-us') || l.startsWith('en_us')) {
-      score += 30;
-    } else if (l.startsWith('en')) {
-      score += 20;
+    if (lowerLoc.startsWith('en-us') || lowerLoc.startsWith('en_us')) {
+      score += 40;
+    } else if (lowerLoc.startsWith('en')) {
+      score += 25;
     } else {
-      score -= 40;
+      return -100;
     }
 
-    if (n.contains('neural') || n.contains('natural') || n.contains('online')) {
-      score += 80;
+    if (lowerName.contains('neural') ||
+        lowerName.contains('natural') ||
+        lowerName.contains('online') ||
+        lowerName.contains('premium') ||
+        lowerName.contains('enhanced') ||
+        lowerName.contains('studio') ||
+        lowerName.contains('wavenet') ||
+        lowerName.contains('siri')) {
+      score += 55;
     }
-    if (n.contains('premium') || n.contains('enhanced') || n.contains('siri')) {
-      score += 75;
-    }
-    if (n.contains('gemini') || n.contains('wavenet') || n.contains('network')) {
-      score += 70;
-    }
-    if (n.contains('compact') || n.contains('espeak') || n.contains('eloquence')) {
-      score -= 25;
+    if (lowerName.contains('compact') || lowerName.contains('espeak')) {
+      score -= 30;
     }
 
-    final targetList =
+    final targets =
         choice == KoshiraVoiceChoice.bestFemale ? _femaleNames : _maleNames;
-    final otherList =
+    final opposites =
         choice == KoshiraVoiceChoice.bestFemale ? _maleNames : _femaleNames;
+    if (targets.any((k) => lowerName.contains(k))) score += 45;
+    if (opposites.any((k) => lowerName.contains(k))) score -= 35;
 
-    if (targetList.any((kw) => n.contains(kw))) {
-      score += 60;
-    } else if (otherList.any((kw) => n.contains(kw))) {
-      score -= 50;
-    }
     return score;
   }
 
@@ -159,9 +163,8 @@ class SpeechManager {
     List<Map<String, String>> voices,
     KoshiraVoiceChoice choice,
   ) {
-    if (voices.isEmpty) return null;
     Map<String, String>? best;
-    int bestScore = -9999;
+    int bestScore = -999;
     for (final v in voices) {
       final s = scoreVoice(
         name: v['name'] ?? '',
@@ -234,60 +237,53 @@ class SpeechManager {
     } catch (_) {}
   }
 
-  /// Immediately mutes/stops all speech (FlutterTts + audio player + Gemini Live WebSocket)
-  /// whenever Koshira is minimized, paused, inactive, hidden, or detached.
-  Future<void> setLifecycleMuted(bool muted) async {
-    _isLifecycleMuted = muted;
-    if (muted) {
-      await stop(clearQueue: true, closePersistentSession: true);
-    }
-  }
-
-  /// Silently pre-warms the managed Gemini Live WebSocket in the foreground
-  /// ONLY when Gemini Live is selected, a valid key is saved, and at least one
-  /// speech toggle is enabled. Closes any open socket if no longer eligible.
-  Future<bool> prewarmGeminiLiveIfEligible(
-    KoshiraVoiceSettings settings, {
-    required String geminiApiKey,
-  }) async {
-    final cleanKey = GeminiLiveService.sanitizeApiKey(geminiApiKey);
-    final eligible = !_isLifecycleMuted &&
-        settings.voiceType.isGeminiLive &&
-        cleanKey.isNotEmpty &&
-        settings.hasAnySpeechToggleEnabled;
-    if (!eligible) {
-      if (geminiLive.isSessionActive) {
-        await geminiLive.closeSession();
+  /// Preloads & warms up the Kokoro isolate on startup when the user selected
+  /// Kokoro Studio Voice and has it downloaded. Releases Kokoro memory cleanly
+  /// if Device Voice is selected instead.
+  Future<bool> syncKokoroPreload(KoshiraVoiceSettings settings) async {
+    await kokoro.checkInstalled();
+    if (!settings.voiceType.isKokoro) {
+      if (kokoro.isEngineLoaded) {
+        await kokoro.releaseEngine(keepDiskCache: true);
       }
       return false;
     }
-    final ok = await geminiLive.prewarm(
-      apiKey: cleanKey,
-      voiceChoice: settings.voiceChoice,
+    if (!kokoro.isDownloaded) return false;
+    final ok = await kokoro.preload(
+      voiceType: settings.voiceType,
+      warmCommonCues: true,
     );
     if (ok) {
-      _lastDiagnostic = 'Gemini Live pre-warmed & ready (instant speech)';
+      _lastUsedEngine = 'Kokoro Studio (${settings.voiceType.label})';
+      _lastDiagnostic = kokoro.statusDetail;
       onStateChanged?.call();
     }
     return ok;
   }
 
+  /// Immediately stops all speech (FlutterTts + WAV audio player) whenever
+  /// Koshira is minimized, paused, inactive, hidden, or detached.
+  Future<void> setLifecycleMuted(bool muted) async {
+    _isLifecycleMuted = muted;
+    if (muted) {
+      await stop(clearQueue: true);
+    }
+  }
+
   Future<void> play(
     String text,
     KoshiraVoiceSettings settings, {
-    String geminiApiKey = '',
     String sourceTag = 'direct',
   }) async {
     if (_isLifecycleMuted) return;
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
 
-    await stop(clearQueue: true, closePersistentSession: false);
+    await stop(clearQueue: true);
     _queue.add(
       SpeechRequest(
         text: cleaned,
         settings: settings,
-        geminiApiKey: geminiApiKey,
         sourceTag: sourceTag,
       ),
     );
@@ -297,18 +293,16 @@ class SpeechManager {
   Future<void> enqueue(
     String text,
     KoshiraVoiceSettings settings, {
-    String geminiApiKey = '',
     String sourceTag = 'queued',
   }) async {
     if (_isLifecycleMuted) return;
     final cleaned = cleanForSpeech(text);
     if (cleaned.isEmpty) return;
-    if (_queue.isNotEmpty && _queue.last.text == cleaned) return;
+
     _queue.add(
       SpeechRequest(
         text: cleaned,
         settings: settings,
-        geminiApiKey: geminiApiKey,
         sourceTag: sourceTag,
       ),
     );
@@ -333,20 +327,12 @@ class SpeechManager {
     onStateChanged?.call();
   }
 
-  Future<void> stop({
-    bool clearQueue = true,
-    bool closePersistentSession = false,
-  }) async {
+  Future<void> stop({bool clearQueue = true}) async {
     _generation++;
     _isPaused = false;
     if (clearQueue) _queue.clear();
     if (_deviceSpeechCompleter != null && !_deviceSpeechCompleter!.isCompleted) {
       _deviceSpeechCompleter!.complete();
-    }
-    if (closePersistentSession) {
-      await geminiLive.closeSession();
-    } else {
-      await geminiLive.cancelActiveTurn();
     }
     await DeviceBridge.stopWavFile();
     try {
@@ -356,20 +342,15 @@ class SpeechManager {
     onStateChanged?.call();
   }
 
-  Future<void> cancelAll() =>
-      stop(clearQueue: true, closePersistentSession: true);
+  Future<void> cancelAll() => stop(clearQueue: true);
 
-  Future<void> retryLast({
-    KoshiraVoiceSettings? overrideSettings,
-    String? overrideGeminiKey,
-  }) async {
+  Future<void> retryLast({KoshiraVoiceSettings? overrideSettings}) async {
     final prev = _lastRequest;
     if (prev == null) return;
     clearError();
     await play(
       prev.text,
       overrideSettings ?? prev.settings,
-      geminiApiKey: overrideGeminiKey ?? prev.geminiApiKey,
       sourceTag: prev.sourceTag,
     );
   }
@@ -382,21 +363,18 @@ class SpeechManager {
         final req = _queue.removeFirst();
         _lastRequest = req;
         _lastSpokenText = req.text;
-        _usedFallbackOnLastSpeech = false;
+        _deviceTtsInvokedOnLastSpeech = false;
         final myGen = ++_generation;
         _lastError = null;
         _isPaused = false;
         _isSpeaking = true;
         onStateChanged?.call();
 
-        if (req.settings.voiceType.isGeminiLive) {
-          final liveOk = await _speakWithGeminiLive(req, myGen);
-          if (!liveOk && _generation == myGen) {
-            // Automatic graceful fallback to Device Voice on HTTP 429 / connection error
-            await _speakWithDeviceVoice(req, myGen, isFallback: true);
-          }
+        if (req.settings.voiceType.isKokoro) {
+          // STRICT ZERO FALLBACK: Kokoro ONLY — never calls _speakWithDeviceVoice!
+          await _speakWithKokoroOnly(req, myGen);
         } else {
-          await _speakWithDeviceVoice(req, myGen, isFallback: false);
+          await _speakWithDeviceVoice(req, myGen);
         }
 
         if (_generation == myGen) {
@@ -411,68 +389,49 @@ class SpeechManager {
     }
   }
 
-  Future<bool> _speakWithGeminiLive(SpeechRequest req, int myGen) async {
-    _activeVoiceLabel = 'Gemini Live (${req.settings.voiceChoice.label})';
-    _lastDiagnostic = geminiLive.isReady
-        ? 'Streaming via warm Gemini Live session...'
-        : 'Connecting to Gemini Multimodal Live API...';
+  /// Speaks strictly with Kokoro Studio Voice (`af_heart` or `am_michael`).
+  /// NEVER falls back to `flutter_tts` or OS voice under any circumstance.
+  Future<void> _speakWithKokoroOnly(SpeechRequest req, int myGen) async {
+    final voiceType = req.settings.voiceType;
+    _activeVoiceLabel = voiceType.label;
+    _lastUsedEngine = 'Kokoro Studio (${voiceType.label})';
+    _lastDiagnostic = 'Synthesizing with Kokoro (${voiceType.label})...';
     onStateChanged?.call();
 
-    final res = await geminiLive.synthesizeSpeechTurn(
-      apiKey: req.geminiApiKey,
-      textToSpeak: req.text,
-      voiceChoice: req.settings.voiceChoice,
-      isCancelled: () => _generation != myGen,
+    // Map flutter_tts speechRate (0.35..0.65, default 0.48) -> Kokoro speed (~0.8..1.3, default 1.0)
+    final kokoroSpeed = (req.settings.speechRate / 0.48).clamp(0.75, 1.35);
+    final res = await kokoro.synthesizeToWav(
+      text: req.text,
+      voiceType: voiceType,
+      speed: kokoroSpeed,
     );
 
-    if (_generation != myGen) {
-      _deleteTempWav(res.audioWavPath);
-      return true;
-    }
+    if (_generation != myGen) return;
 
-    if (res.success && res.audioWavPath != null) {
-      _lastUsedEngine = 'Gemini Multimodal Live API (24 kHz)';
-      _lastDiagnostic = 'Spoken via Gemini Live WebSocket';
+    if (res.success && res.wavPath != null) {
+      _lastDiagnostic = res.fromCache
+          ? 'Kokoro Studio (${voiceType.label}) · Instant cache hit (${res.synthesisMs}ms)'
+          : 'Kokoro Studio (${voiceType.label}) · Synthesized in ${res.synthesisMs}ms';
       onStateChanged?.call();
-      final played = await DeviceBridge.playWavFile(res.audioWavPath!);
-      _deleteTempWav(res.audioWavPath);
-      return played || _generation != myGen;
+      await DeviceBridge.playWavFile(res.wavPath!);
+      return;
     }
 
-    // Surface a clean, secret-masked notice before automatically falling back to Device Voice
-    final safeMsg = GeminiLiveService.sanitizeErrorMessage(
-      res.error ??
-          'Gemini Live unavailable. Automatically switched to Device Voice.',
-      apiKey: req.geminiApiKey,
-    );
+    // NO SILENT FALLBACK: surface clear error so user can download or retry Kokoro
     _lastError = SpeechErrorState(
-      message: safeMsg,
+      message: res.error ??
+          'Kokoro Studio Voice could not speak. Tap Retry or download the Studio Voice pack in Settings → Voice.',
       failedText: req.text,
-      voiceType: KoshiraVoiceType.geminiLiveByok,
+      voiceType: voiceType,
       occurredAt: DateTime.now(),
     );
-    _lastDiagnostic = safeMsg;
+    _lastDiagnostic = _lastError!.message;
     onStateChanged?.call();
-    return false;
   }
 
-  void _deleteTempWav(String? path) {
-    if (path == null || path.isEmpty) return;
-    try {
-      final f = File(path);
-      if (f.existsSync()) f.deleteSync();
-    } catch (_) {}
-  }
-
-  Future<void> _speakWithDeviceVoice(
-    SpeechRequest req,
-    int myGen, {
-    required bool isFallback,
-  }) async {
-    _usedFallbackOnLastSpeech = isFallback;
-    _lastUsedEngine = isFallback
-        ? 'Device Voice (Auto Fallback from Gemini Live)'
-        : 'Device Voice (OS Natural)';
+  Future<void> _speakWithDeviceVoice(SpeechRequest req, int myGen) async {
+    _deviceTtsInvokedOnLastSpeech = true;
+    _lastUsedEngine = 'OS / Device Voice';
     await _ensureDeviceTtsInitialized();
     if (_generation != myGen) return;
 
@@ -493,9 +452,7 @@ class SpeechManager {
         _activeVoiceLabel = choice.label;
       }
 
-      if (!isFallback) {
-        _lastDiagnostic = 'Device OS Natural Voice: $_activeVoiceLabel';
-      }
+      _lastDiagnostic = 'OS / Device Voice: $_activeVoiceLabel';
       if (_generation != myGen) return;
 
       _deviceSpeechCompleter = Completer<void>();
@@ -524,5 +481,6 @@ class SpeechManager {
 
   Future<void> dispose() async {
     await cancelAll();
+    await kokoro.dispose();
   }
 }

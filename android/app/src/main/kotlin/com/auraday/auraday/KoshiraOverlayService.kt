@@ -77,6 +77,11 @@ class KoshiraOverlayService : Service() {
         ensureForeground("Koshira active session")
         when (intent?.action) {
             ACTION_SHOW_TIMER, ACTION_UPDATE_TIMER -> {
+                if (!canDrawOverlays()) {
+                    removeTimerBubble()
+                    stopIfNothingActive()
+                    return START_NOT_STICKY
+                }
                 val timeText = intent.getStringExtra(EXTRA_TIME_TEXT) ?: "25:00"
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Research Mode"
                 showOrUpdateTimerBubble(timeText, label)
@@ -300,7 +305,7 @@ class KoshiraOverlayService : Service() {
         }
 
         val badge = TextView(this).apply {
-            text = "KOSHIRA DETOX MODE ACTIVE"
+            text = "KOSHIRA HARD LOCK MODE ACTIVE"
             setTextColor(Color.parseColor("#C084FC"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -415,11 +420,19 @@ class KoshiraOverlayService : Service() {
             Context.MODE_PRIVATE
         )
         if (!prefs.getBoolean(KoshiraDetoxAccessibilityService.KEY_ACTIVE, false)) return
+        val allowlistMode = prefs.getBoolean(
+            KoshiraDetoxAccessibilityService.KEY_ALLOWLIST_MODE,
+            true
+        )
+        val allowedApps = prefs.getStringSet(
+            KoshiraDetoxAccessibilityService.KEY_ALLOWED_APPS,
+            emptySet()
+        ) ?: emptySet()
         val blocked = prefs.getStringSet(
             KoshiraDetoxAccessibilityService.KEY_BLOCKED_TOKENS,
             emptySet()
         ) ?: emptySet()
-        if (blocked.isEmpty()) return
+        if (!allowlistMode && blocked.isEmpty()) return
 
         try {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
@@ -431,13 +444,27 @@ class KoshiraOverlayService : Service() {
             )
             val recent = stats?.maxByOrNull { it.lastTimeUsed } ?: return
             val pkg = recent.packageName ?: return
-            if (pkg == packageName || pkg.contains("launcher") || pkg == "com.android.systemui") return
+            if (pkg == packageName ||
+                KoshiraDetoxAccessibilityService.isSystemEssentialPackage(pkg)
+            ) {
+                return
+            }
 
             val pkgNorm = pkg.lowercase().replace(Regex("[^a-z0-9]+"), "")
-            val matched = blocked.firstOrNull { raw ->
-                val token = raw.lowercase().replace(Regex("[^a-z0-9]+"), "")
-                token.length >= 3 && (pkgNorm.contains(token) || pkg.equals(raw, ignoreCase = true))
-            } ?: return
+            val matchedTarget: String? = if (allowlistMode) {
+                if (KoshiraDetoxAccessibilityService.isPackageAllowed(pkg, allowedApps)) {
+                    null
+                } else {
+                    pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                }
+            } else {
+                blocked.firstOrNull { raw ->
+                    val token = raw.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                    token.length >= 3 &&
+                        (pkgNorm.contains(token) || pkg.equals(raw, ignoreCase = true))
+                }
+            }
+            val matched = matchedTarget ?: return
 
             if (pkg == lastUsageBlockedPkg && now - lastUsageTriggerMs < 7000L) return
             lastUsageBlockedPkg = pkg

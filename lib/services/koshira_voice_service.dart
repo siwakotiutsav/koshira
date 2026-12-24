@@ -1,15 +1,19 @@
 import 'package:flutter/foundation.dart';
 import '../models/models.dart';
-import 'gemini_live_service.dart';
+import 'kokoro_tts_service.dart';
 import 'speech_manager.dart';
 
-/// Lean facade over Koshira's centralized [SpeechManager]:
-/// - Option 1: Gemini Multimodal Live API (BYOK, push-to-talk / active session only)
-/// - Option 2 (Default / Fallback): Highest-quality installed OS natural voice (`flutter_tts`)
+/// Clean facade over Koshira's centralized single-speaker [SpeechManager]:
+/// - Option 1 (Default): OS / NPU Device Voice (`flutter_tts`)
+/// - Option 2 (On-Demand Studio Voice): Preloaded 2-voice Kokoro (`af_heart`
+///   Female / `am_michael` Male) with strict zero-fallback enforcement.
 class KoshiraVoiceService {
-  final SpeechManager manager = SpeechManager();
+  final SpeechManager manager;
 
-  GeminiLiveService get geminiLive => manager.geminiLive;
+  KoshiraVoiceService({SpeechManager? manager})
+      : manager = manager ?? SpeechManager();
+
+  KokoroTtsService get kokoro => manager.kokoro;
   bool get isSpeaking => manager.isSpeaking;
   bool get isPaused => manager.isPaused;
   int get queuedCount => manager.queuedCount;
@@ -17,8 +21,13 @@ class KoshiraVoiceService {
   String get lastUsedEngine => manager.lastUsedEngine;
   String get lastDiagnostic => manager.lastDiagnostic;
   String get lastSpokenText => manager.lastSpokenText;
-  bool get usedFallbackOnLastSpeech => manager.usedFallbackOnLastSpeech;
+  bool get deviceTtsInvokedOnLastSpeech =>
+      manager.deviceTtsInvokedOnLastSpeech;
   SpeechErrorState? get lastSpeechError => manager.lastError;
+  KokoroReadinessState get kokoroReadiness => manager.kokoroReadiness;
+  double get kokoroDownloadProgress => manager.kokoroDownloadProgress;
+  String get kokoroStatusDetail => manager.kokoroStatusDetail;
+  bool get isKokoroDownloaded => manager.kokoro.isDownloaded;
 
   set onStateChanged(VoidCallback? cb) => manager.onStateChanged = cb;
 
@@ -37,40 +46,35 @@ class KoshiraVoiceService {
 
   static String cleanForSpeech(String raw) => SpeechManager.cleanForSpeech(raw);
 
+  Future<bool> syncKokoroPreload(KoshiraVoiceSettings settings) =>
+      manager.syncKokoroPreload(settings);
+
+  Future<bool> downloadKokoroPack({
+    void Function(double progress, String status)? onProgress,
+  }) =>
+      manager.kokoro.downloadPack(onProgress: onProgress);
+
+  Future<void> deleteKokoroPack() => manager.kokoro.deletePack();
+
   Future<void> speak(
     String text,
     KoshiraVoiceSettings settings, {
-    String geminiApiKey = '',
     bool enqueue = false,
     String sourceTag = 'general',
   }) {
     if (enqueue) {
-      return manager.enqueue(
-        text,
-        settings,
-        geminiApiKey: geminiApiKey,
-        sourceTag: sourceTag,
-      );
+      return manager.enqueue(text, settings, sourceTag: sourceTag);
     }
-    return manager.play(
-      text,
-      settings,
-      geminiApiKey: geminiApiKey,
-      sourceTag: sourceTag,
-    );
+    return manager.play(text, settings, sourceTag: sourceTag);
   }
 
-  Future<void> preview(
-    KoshiraVoiceSettings settings, {
-    String geminiApiKey = '',
-  }) {
+  Future<void> preview(KoshiraVoiceSettings settings) {
     final assistant = settings.assistantName.trim().isEmpty
         ? 'Koshira'
         : settings.assistantName.trim();
     return manager.play(
-      'Hello, I am $assistant. Ready to help with your tasks, calendar, and research.',
+      'Hello, I am $assistant. Ready to help with your tasks, focus, and daily briefing.',
       settings,
-      geminiApiKey: geminiApiKey,
       sourceTag: 'preview',
     );
   }
@@ -81,22 +85,8 @@ class KoshiraVoiceService {
   Future<void> cancelAll() => manager.cancelAll();
   Future<void> setLifecycleMuted(bool muted) => manager.setLifecycleMuted(muted);
   bool get isLifecycleMuted => manager.isLifecycleMuted;
-  Future<bool> prewarmGeminiLiveIfEligible(
-    KoshiraVoiceSettings settings, {
-    required String geminiApiKey,
-  }) =>
-      manager.prewarmGeminiLiveIfEligible(
-        settings,
-        geminiApiKey: geminiApiKey,
-      );
-  Future<void> retryLast({
-    KoshiraVoiceSettings? overrideSettings,
-    String? overrideGeminiKey,
-  }) =>
-      manager.retryLast(
-        overrideSettings: overrideSettings,
-        overrideGeminiKey: overrideGeminiKey,
-      );
+  Future<void> retryLast({KoshiraVoiceSettings? overrideSettings}) =>
+      manager.retryLast(overrideSettings: overrideSettings);
   void clearError() => manager.clearError();
   Future<void> dispose() => manager.dispose();
 }

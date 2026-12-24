@@ -175,6 +175,17 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '5.0.0',
+      date: '2026-12-24',
+      highlights: [
+        'Completely removed Gemini Multimodal Live WebSocket voice code and replaced it with On-Demand Studio Voice (Kokoro) alongside lightweight OS/NPU Device Voice (default). Downloads only 2 voices (af_heart Female & am_michael Male) on demand with live progress & SHA-256 verification, preloads in a persistent isolate on startup for instant playback, and enforces ZERO silent fallback to Device Voice when Kokoro is selected.',
+        'Radically decluttered the app shell to strictly 4 top-level tabs: Home (Live Weather, Morning Briefing card with instant Play button, tasks/meetings/habits), Tasks, Focus (unified Research Mode & Detox Hard Lock Mode side by side), and Settings.',
+        'Fixed Focus / Research Mode actual elapsed-time bug: ending a session early (e.g., after 10 seconds) now saves ONLY the real active elapsed seconds/minutes across pause/resume and backgrounding — never the full planned duration.',
+        'Fixed Android floating mini-window overlay permission flow: strictly gates foreground overlay service startup behind Settings.canDrawOverlays(context), launches ACTION_MANAGE_OVERLAY_PERMISSION with package URI, re-checks permissions automatically in MainActivity.onResume(), and guides Android 13+/14+ sideloaded Restricted Settings setup.',
+        'Overhauled Detox Mode into Hard Lock Mode: allowlist-based locking (pick allowed apps, lock every other app on the device), unbreakable scheduled lock windows, and opt-in Android Device Administrator (BIND_DEVICE_ADMIN) + Accessibility anti-uninstall protection while Hard Lock is active.',
+      ],
+    ),
+    ChangelogEntry(
       version: '4.6.2',
       date: '2026-12-22',
       highlights: [
@@ -212,7 +223,7 @@ class UpdateService {
         'Scoped the AI Assistant strictly to Koshira productivity actions (Tasks, Calendar, Reminders, Research Mode, and Detox Mode), removing general-purpose chat & extra provider clutter while keeping Gemini primary.',
         'Fixed the startup auto-speaking bug (e.g., speaking "Focus session started" on launch or reload) so TTS is strictly event-driven from fresh user actions only.',
         'Merged Focus Sessions & Research Mode into one unified Research Mode and built true OS-level always-on-top floating timer overlays (Android Foreground Service + SYSTEM_ALERT_WINDOW bubble; Windows frameless WS_EX_TOPMOST draggable corner timer).',
-        'Hardened Detox Mode for background enforcement with 5-second auto-close (Android AccessibilityService/UsageStatsManager -> GLOBAL_ACTION_HOME; Windows foreground polling -> TerminateProcess) plus Scheduled Cold-Turkey Lock that disables unlock/cancel/blocklist edits until the scheduled timeframe ends.',
+        'Hardened Detox Mode for background enforcement with 5-second auto-close (Android AccessibilityService/UsageStatsManager -> GLOBAL_ACTION_HOME; Windows foreground polling -> TerminateProcess) plus Scheduled Hard Lock that disables unlock/cancel/blocklist edits until the scheduled timeframe ends.',
       ],
     ),
     ChangelogEntry(

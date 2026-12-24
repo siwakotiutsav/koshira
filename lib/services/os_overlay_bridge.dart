@@ -15,29 +15,61 @@ class ForegroundProcessInfo {
   bool get isEmpty => pid == 0 && exeName.isEmpty && windowTitle.isEmpty;
 }
 
-/// Cross-platform bridge to Koshira's native OS-level floating timer & system
-/// Detox blocking overlays (`com.koshira.app/os_overlay`):
-/// - **Android:** Foreground service (`KoshiraOverlayService`) + `SYSTEM_ALERT_WINDOW`
-///   draggable floating timer pill + `KoshiraDetoxAccessibilityService` /
-///   `UsageStatsManager` fullscreen 5-second countdown -> `GLOBAL_ACTION_HOME`.
-/// - **Windows:** Frameless `WS_EX_TOPMOST` draggable floating timer window +
-///   `GetForegroundWindow()` polling + fullscreen 5-second countdown -> process termination.
+class NativeOverlayPermissions {
+  final bool overlayGranted;
+  final bool detoxAccessGranted;
+  final bool deviceAdminActive;
+
+  const NativeOverlayPermissions({
+    this.overlayGranted = false,
+    this.detoxAccessGranted = false,
+    this.deviceAdminActive = false,
+  });
+}
+
+/// Cross-platform bridge to Koshira's native OS-level floating timer,
+/// Hard Lock Mode Allowlist blocker, and Android Device Admin anti-uninstall
+/// protection (`com.koshira.app/os_overlay`).
 class OsOverlayBridge {
   static const MethodChannel _channel =
       MethodChannel('com.koshira.app/os_overlay');
 
-  static void setOnWindowMinimizedChanged(
-    void Function(bool minimized)? onChanged,
-  ) {
-    if (onChanged == null) {
+  static void Function(bool minimized)? _onWindowMinimizedChanged;
+  static void Function(NativeOverlayPermissions perms)? _onPermissionsChanged;
+
+  static void _ensureHandlerRegistered() {
+    if (_onWindowMinimizedChanged == null && _onPermissionsChanged == null) {
       _channel.setMethodCallHandler(null);
       return;
     }
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onWindowMinimizedChanged') {
-        onChanged(call.arguments == true);
+        _onWindowMinimizedChanged?.call(call.arguments == true);
+      } else if (call.method == 'onPermissionsChanged' && call.arguments is Map) {
+        final map = call.arguments as Map;
+        _onPermissionsChanged?.call(
+          NativeOverlayPermissions(
+            overlayGranted: map['overlay'] == true,
+            detoxAccessGranted: map['detoxAccess'] == true,
+            deviceAdminActive: map['deviceAdmin'] == true,
+          ),
+        );
       }
     });
+  }
+
+  static void setOnWindowMinimizedChanged(
+    void Function(bool minimized)? onChanged,
+  ) {
+    _onWindowMinimizedChanged = onChanged;
+    _ensureHandlerRegistered();
+  }
+
+  static void setOnPermissionsChanged(
+    void Function(NativeOverlayPermissions perms)? onChanged,
+  ) {
+    _onPermissionsChanged = onChanged;
+    _ensureHandlerRegistered();
   }
 
   static Future<bool> hasOverlayPermission() async {
@@ -50,16 +82,19 @@ class OsOverlayBridge {
     }
   }
 
-  static Future<void> requestOverlayPermission() async {
-    if (kIsWeb) return;
+  static Future<bool> requestOverlayPermission() async {
+    if (kIsWeb) return false;
     try {
-      await _channel.invokeMethod<bool>('requestOverlayPermission');
-    } catch (_) {}
+      final ok = await _channel.invokeMethod<bool>('requestOverlayPermission');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Opens Android App Info (`ACTION_APPLICATION_DETAILS_SETTINGS`) so users
-  /// on Android 13+ can tap ⋮ → "Allow restricted settings" if Play Protect
-  /// blocks "Display over other apps".
+  /// on Android 13+/14+ can tap ⋮ → "Allow restricted settings" before granting
+  /// Display over other apps or Accessibility.
   static Future<void> openAppInfoSettings() async {
     if (kIsWeb) return;
     try {
@@ -88,6 +123,23 @@ class OsOverlayBridge {
     if (kIsWeb) return;
     try {
       await _channel.invokeMethod<bool>('requestAccessibilityPermission');
+    } catch (_) {}
+  }
+
+  static Future<bool> isDeviceAdminActive() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('isDeviceAdminActive');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> requestDeviceAdmin() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod<bool>('requestDeviceAdmin');
     } catch (_) {}
   }
 
@@ -127,18 +179,24 @@ class OsOverlayBridge {
     } catch (_) {}
   }
 
-  /// Syncs active Detox blocklist to Android native SharedPreferences & service
-  /// so background blocking triggers immediately even when Koshira is backgrounded.
+  /// Syncs active Detox / Hard Lock configuration (allowlist mode, allowed apps,
+  /// blocked tokens, active Hard Lock schedule flag) to Android native prefs.
   static Future<void> syncDetoxNativeConfig({
     required bool active,
+    required bool allowlistMode,
+    required List<String> allowedApps,
     required List<String> blockedTokens,
+    required bool hardLockActive,
     required String goal,
   }) async {
     if (kIsWeb) return;
     try {
       await _channel.invokeMethod<bool>('syncDetoxNativeConfig', {
         'active': active,
+        'allowlistMode': allowlistMode,
+        'allowedApps': allowedApps,
         'blockedTokens': blockedTokens,
+        'hardLockActive': hardLockActive,
         'goal': goal,
       });
     } catch (_) {}
@@ -162,8 +220,7 @@ class OsOverlayBridge {
     }
   }
 
-  /// Launches the native OS-level fullscreen 5-second Detox countdown overlay
-  /// (Android: returns to Home via GLOBAL_ACTION_HOME; Windows: closes blocked PID).
+  /// Launches the native OS-level fullscreen 5-second Hard Lock countdown overlay.
   static Future<bool> showDetoxCountdownAndKill({
     int pid = 0,
     required String targetName,

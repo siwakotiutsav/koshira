@@ -278,6 +278,7 @@ class ResearchDashboardScreen extends StatelessWidget {
 Future<List<String>?> showDeviceAppPickerSheet(
   BuildContext context, {
   required List<String> initiallySelected,
+  String title = 'Select Device Applications',
 }) async {
   final selected = Set<String>.from(initiallySelected);
   final installed = await DeviceBridge.getInstalledDeviceApps();
@@ -310,7 +311,7 @@ Future<List<String>?> showDeviceAppPickerSheet(
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Select Device Applications (${selected.length})',
+                        '$title (${selected.length})',
                         style: Theme.of(ctx).textTheme.titleLarge,
                       ),
                     ),
@@ -366,17 +367,19 @@ Future<List<String>?> showDeviceAppPickerSheet(
 /// Soft/Hard block enforcement mode, focus goal & duration).
 Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
   final provider = context.read<AuraProvider>();
-  if (provider.isDetoxColdTurkeyLocked) {
+  if (provider.isDetoxHardLocked) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Blocklist editing is locked during your scheduled Cold-Turkey window (${provider.detoxLockRemainingLabel}).',
+          'Hard Lock rules cannot be edited during your scheduled window (${provider.detoxHardLockRemainingLabel}).',
         ),
       ),
     );
     return;
   }
   final dm = provider.detoxMode;
+  bool allowlistMode = dm.allowlistMode;
+  final allowedApps = List<String>.from(dm.allowedApps);
   final apps = List<String>.from(dm.blockedApps);
   final sites = List<String>.from(dm.blockedWebsites);
   final appCtrl = TextEditingController();
@@ -391,7 +394,7 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('Configure Detox Block List'),
+        title: const Text('Configure Detox Hard Lock Rules'),
         content: SizedBox(
           width: 460,
           child: SingleChildScrollView(
@@ -407,6 +410,16 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                   ),
                 ),
                 const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: allowlistMode,
+                  onChanged: (v) => setState(() => allowlistMode = v),
+                  title: const Text('Allowlist-Based Hard Lock'),
+                  subtitle: const Text(
+                    'Pick allowed apps — every other app on the device is locked.',
+                  ),
+                ),
+                const SizedBox(height: 8),
                 const Text(
                   'Enforcement Mode',
                   style: TextStyle(fontWeight: FontWeight.w700),
@@ -422,7 +435,7 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                     ButtonSegment(
                       value: DetoxBlockMode.hardBlock,
                       icon: Icon(Icons.lock_rounded, size: 16),
-                      label: Text('Hard Block'),
+                      label: Text('Hard Lock'),
                     ),
                   ],
                   selected: {blockMode},
@@ -446,21 +459,27 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                 const Divider(),
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Blocked Applications',
-                        style: TextStyle(fontWeight: FontWeight.w700),
+                        allowlistMode
+                            ? 'Allowed Applications (All Others Locked)'
+                            : 'Blocked Applications',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
                     FilledButton.tonalIcon(
                       onPressed: () async {
+                        final targetList = allowlistMode ? allowedApps : apps;
                         final picked = await showDeviceAppPickerSheet(
                           ctx,
-                          initiallySelected: apps,
+                          initiallySelected: targetList,
+                          title: allowlistMode
+                              ? 'Select Allowed Apps'
+                              : 'Select Blocked Apps',
                         );
                         if (picked != null) {
                           setState(() {
-                            apps
+                            targetList
                               ..clear()
                               ..addAll(picked);
                           });
@@ -477,14 +496,17 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                     Expanded(
                       child: TextField(
                         controller: appCtrl,
-                        decoration: const InputDecoration(
-                          hintText: 'Or type an app name manually',
+                        decoration: InputDecoration(
+                          hintText: allowlistMode
+                              ? 'Or type an allowed app name'
+                              : 'Or type a blocked app name',
                         ),
                         onSubmitted: (v) {
                           final clean = v.trim();
-                          if (clean.isNotEmpty && !apps.contains(clean)) {
+                          final targetList = allowlistMode ? allowedApps : apps;
+                          if (clean.isNotEmpty && !targetList.contains(clean)) {
                             setState(() {
-                              apps.add(clean);
+                              targetList.add(clean);
                               appCtrl.clear();
                             });
                           }
@@ -495,9 +517,10 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                       icon: const Icon(Icons.add_circle_outline_rounded),
                       onPressed: () {
                         final clean = appCtrl.text.trim();
-                        if (clean.isNotEmpty && !apps.contains(clean)) {
+                        final targetList = allowlistMode ? allowedApps : apps;
+                        if (clean.isNotEmpty && !targetList.contains(clean)) {
                           setState(() {
-                            apps.add(clean);
+                            targetList.add(clean);
                             appCtrl.clear();
                           });
                         }
@@ -509,11 +532,13 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
-                  children: apps
+                  children: (allowlistMode ? allowedApps : apps)
                       .map(
                         (a) => InputChip(
                           label: Text(a),
-                          onDeleted: () => setState(() => apps.remove(a)),
+                          onDeleted: () => setState(() {
+                            (allowlistMode ? allowedApps : apps).remove(a);
+                          }),
                         ),
                       )
                       .toList(),
@@ -598,6 +623,8 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
 
   if (saved == true && context.mounted) {
     await provider.updateDetoxConfig(
+      allowlistMode: allowlistMode,
+      allowedApps: allowedApps,
       blockedApps: apps,
       blockedWebsites: sites,
       focusGoal: goalCtrl.text.trim().isEmpty
@@ -609,7 +636,7 @@ Future<void> showConfigureDetoxBlockListDialog(BuildContext context) async {
   }
 }
 
-/// Full Detox Statistics & Session Control Screen launched from Home.
+/// Full Detox Statistics & Session Control Screen.
 class DetoxStatisticsScreen extends StatelessWidget {
   const DetoxStatisticsScreen({super.key});
 
@@ -618,7 +645,7 @@ class DetoxStatisticsScreen extends StatelessWidget {
     final provider = context.watch<AuraProvider>();
     final aura = context.aura;
     final dm = provider.detoxMode;
-    final isLocked = provider.isDetoxColdTurkeyLocked;
+    final isLocked = provider.isDetoxHardLocked;
 
     return Scaffold(
       appBar: AppBar(
@@ -695,7 +722,7 @@ class DetoxStatisticsScreen extends StatelessWidget {
                 FilledButton.icon(
                   onPressed: null,
                   icon: const Icon(Icons.lock_rounded, size: 18),
-                  label: Text('Cold-Turkey Locked (${provider.detoxLockRemainingLabel})'),
+                  label: Text('Hard Locked (${provider.detoxHardLockRemainingLabel})'),
                 )
               else ...[
                 if (dm.status == DetoxStatus.active) ...[

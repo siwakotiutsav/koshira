@@ -340,31 +340,58 @@ class AiSettings {
   }
 }
 
-/// Clean 2-option Voice Engine selection in Koshira v4.5:
-/// - **Device Voice (Default / Fallback):** Best installed OS natural voice (`flutter_tts`) + native OS push-to-talk STT.
-/// - **Gemini Live Voice (BYOK):** Gemini Multimodal Live API over WebSocket (active push-to-talk session only, automatic fallback to Device Voice on 429/error).
+/// Readiness lifecycle of Koshira's On-Demand 2-Voice Studio Kokoro engine.
+enum KokoroReadinessState {
+  notInstalled,
+  downloading,
+  downloaded,
+  initializing,
+  ready,
+  error,
+}
+
+extension KokoroReadinessStateX on KokoroReadinessState {
+  String get label => switch (this) {
+        KokoroReadinessState.notInstalled => 'Not Downloaded',
+        KokoroReadinessState.downloading => 'Downloading...',
+        KokoroReadinessState.downloaded => 'Downloaded',
+        KokoroReadinessState.initializing => 'Preloading...',
+        KokoroReadinessState.ready => 'Ready (Instant)',
+        KokoroReadinessState.error => 'Error',
+      };
+}
+
+/// Clean Voice Engine selection in Koshira v5.0:
+/// - **OS / Device Voice (Default):** Built-in OS/NPU voice (`flutter_tts`) so the base installer stays lightweight.
+/// - **Studio Voice — Kokoro (On-Demand, 2 Voices ONLY):** `af_heart` (Female) or `am_michael` (Male), preloaded for instant playback with ZERO fallback.
 enum KoshiraVoiceType {
   deviceVoice,
-  geminiLiveByok,
+  kokoroFemale,
+  kokoroMale,
 }
 
 extension KoshiraVoiceTypeX on KoshiraVoiceType {
   String get label => switch (this) {
-        KoshiraVoiceType.deviceVoice => 'Device Voice (Default)',
-        KoshiraVoiceType.geminiLiveByok => 'Gemini Live Voice (BYOK)',
+        KoshiraVoiceType.deviceVoice => 'OS / Device Voice (Default)',
+        KoshiraVoiceType.kokoroFemale => 'Studio Voice — Female (Kokoro af_heart)',
+        KoshiraVoiceType.kokoroMale => 'Studio Voice — Male (Kokoro am_michael)',
       };
 
   String get subtitle => switch (this) {
         KoshiraVoiceType.deviceVoice =>
-            'Highest-quality installed OS natural voice + native push-to-talk speech recognition (zero bloat)',
-        KoshiraVoiceType.geminiLiveByok =>
-            'Gemini Multimodal Live API over WebSockets using your own Google AI Studio key (auto-falls back to Device Voice on limit/error)',
+            'Built-in OS/NPU natural voice — lightweight with zero download required',
+        KoshiraVoiceType.kokoroFemale =>
+            'On-demand natural Studio Female voice (af_heart) · Preloaded & exclusive (no fallback)',
+        KoshiraVoiceType.kokoroMale =>
+            'On-demand natural Studio Male voice (am_michael) · Preloaded & exclusive (no fallback)',
       };
 
-  bool get isGeminiLive => this == KoshiraVoiceType.geminiLiveByok;
+  bool get isKokoro =>
+      this == KoshiraVoiceType.kokoroFemale ||
+      this == KoshiraVoiceType.kokoroMale;
 }
 
-/// Simplified 2-voice gender preference for OS Natural Voice & Gemini Live voice selection.
+/// Simplified 2-voice gender preference for OS / NPU Device Voice selection.
 enum KoshiraVoiceChoice { bestFemale, bestMale }
 
 extension KoshiraVoiceChoiceX on KoshiraVoiceChoice {
@@ -400,7 +427,7 @@ extension VoicePipelineStageX on VoicePipelineStage {
       };
 }
 
-/// Structured notice/error surfaced when Gemini Live falls back or speech fails.
+/// Structured error surfaced when speech synthesis or playback fails.
 class SpeechErrorState {
   final String message;
   final String failedText;
@@ -503,9 +530,9 @@ class KoshiraVoiceSettings {
   /// Concise summary of the currently selected voice type.
   String get activeVoiceSummary => switch (voiceType) {
         KoshiraVoiceType.deviceVoice =>
-            'Device Voice · ${voiceChoice.label}',
-        KoshiraVoiceType.geminiLiveByok =>
-            'Gemini Live Voice (BYOK) · ${voiceChoice.label}',
+            'OS / Device Voice · ${voiceChoice.label}',
+        KoshiraVoiceType.kokoroFemale => 'Studio Female (Kokoro af_heart)',
+        KoshiraVoiceType.kokoroMale => 'Studio Male (Kokoro am_michael)',
       };
 
   /// True when at least one spoken readout toggle is explicitly enabled by the user.
@@ -563,11 +590,15 @@ class KoshiraVoiceSettings {
       };
 
   factory KoshiraVoiceSettings.fromJson(Map<String, dynamic> json) {
-    // Graceful migration from v4.1.x Kokoro / Device voice types
+    // Graceful migration from legacy voice types -> OS Device Voice or 2-voice Kokoro
     KoshiraVoiceType resolvedType = KoshiraVoiceType.deviceVoice;
     final rawType = json['voiceType'] as String?;
-    if (rawType == KoshiraVoiceType.geminiLiveByok.name) {
-      resolvedType = KoshiraVoiceType.geminiLiveByok;
+    if (rawType == KoshiraVoiceType.kokoroFemale.name ||
+        rawType == 'koshiraFemaleAfHeart') {
+      resolvedType = KoshiraVoiceType.kokoroFemale;
+    } else if (rawType == KoshiraVoiceType.kokoroMale.name ||
+        rawType == 'koshiraMaleAmMichael') {
+      resolvedType = KoshiraVoiceType.kokoroMale;
     }
 
     // Migrate legacy prefs (< v4.5.1) to quiet-by-default so nothing auto-speaks
@@ -637,6 +668,7 @@ class ResearchSessionRecord {
   final String projectName;
   final String goal;
   final int durationMinutes;
+  final int durationSeconds;
   final int milestonesCompleted;
   final DateTime completedAt;
 
@@ -645,28 +677,41 @@ class ResearchSessionRecord {
     required this.projectName,
     required this.goal,
     required this.durationMinutes,
+    int? durationSeconds,
     this.milestonesCompleted = 0,
     required this.completedAt,
-  });
+  }) : durationSeconds = durationSeconds ?? (durationMinutes * 60);
+
+  String get formattedDuration {
+    if (durationSeconds < 60) return '${durationSeconds}s';
+    final mins = durationSeconds ~/ 60;
+    final secs = durationSeconds % 60;
+    return secs == 0 ? '${mins}m' : '${mins}m ${secs}s';
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'projectName': projectName,
         'goal': goal,
         'durationMinutes': durationMinutes,
+        'durationSeconds': durationSeconds,
         'milestonesCompleted': milestonesCompleted,
         'completedAt': completedAt.toIso8601String(),
       };
 
-  factory ResearchSessionRecord.fromJson(Map<String, dynamic> json) =>
-      ResearchSessionRecord(
-        id: json['id'] as String,
-        projectName: json['projectName'] as String? ?? 'Research Project',
-        goal: json['goal'] as String? ?? 'Deep Research',
-        durationMinutes: json['durationMinutes'] as int? ?? 50,
-        milestonesCompleted: json['milestonesCompleted'] as int? ?? 0,
-        completedAt: DateTime.parse(json['completedAt'] as String),
-      );
+  factory ResearchSessionRecord.fromJson(Map<String, dynamic> json) {
+    final mins = json['durationMinutes'] as int? ?? 0;
+    final secs = json['durationSeconds'] as int? ?? (mins * 60);
+    return ResearchSessionRecord(
+      id: json['id'] as String,
+      projectName: json['projectName'] as String? ?? 'Research Project',
+      goal: json['goal'] as String? ?? 'Deep Research',
+      durationMinutes: mins,
+      durationSeconds: secs,
+      milestonesCompleted: json['milestonesCompleted'] as int? ?? 0,
+      completedAt: DateTime.parse(json['completedAt'] as String),
+    );
+  }
 }
 
 class ResearchModeState {
@@ -823,6 +868,8 @@ class DetoxModeState {
   final DetoxBlockMode blockMode;
   final int configuredMinutes;
   final int remainingSeconds;
+  final bool allowlistMode;
+  final List<String> allowedApps;
   final List<String> blockedApps;
   final List<String> blockedWebsites;
   final String currentFocusGoal;
@@ -831,7 +878,7 @@ class DetoxModeState {
   final int blocksTriggeredCount;
   final List<DetoxSessionRecord> history;
 
-  // Scheduled Cold-Turkey Lock (days 1=Mon..7=Sun + time window)
+  // Scheduled Hard Lock Mode (days 1=Mon..7=Sun + unbreakable time window)
   final bool scheduleEnabled;
   final List<int> scheduleDays;
   final int scheduleStartHour;
@@ -844,6 +891,8 @@ class DetoxModeState {
     this.blockMode = DetoxBlockMode.hardBlock,
     this.configuredMinutes = 45,
     this.remainingSeconds = 45 * 60,
+    this.allowlistMode = true,
+    this.allowedApps = const ['Phone', 'Messages'],
     this.blockedApps = const [],
     this.blockedWebsites = const [],
     this.currentFocusGoal = 'Distraction-free focus',
@@ -859,10 +908,11 @@ class DetoxModeState {
     this.scheduleEndMinute = 0,
   });
 
-  /// Returns true when a Cold-Turkey Schedule is enabled and [now] falls inside
-  /// the configured days & time window — locking Detox disable, blocklist edits,
-  /// and session cancellation until the timeframe expires.
-  bool isColdTurkeyLockedAt(DateTime now) {
+  /// Returns true when a Scheduled Hard Lock window is enabled and [now] falls
+  /// inside the configured days & time window — strictly blocking disabling
+  /// Detox Mode, cancelling the session, editing the allowlist, or modifying
+  /// the schedule until the scheduled end time is reached.
+  bool isHardLockActiveAt(DateTime now) {
     if (!scheduleEnabled || scheduleDays.isEmpty) return false;
     final nowMins = now.hour * 60 + now.minute;
     final startMins = scheduleStartHour * 60 + scheduleStartMinute;
@@ -881,7 +931,7 @@ class DetoxModeState {
   }
 
   Duration remainingLockDuration(DateTime now) {
-    if (!isColdTurkeyLockedAt(now)) return Duration.zero;
+    if (!isHardLockActiveAt(now)) return Duration.zero;
     var end = DateTime(
       now.year,
       now.month,
@@ -924,6 +974,8 @@ class DetoxModeState {
     DetoxBlockMode? blockMode,
     int? configuredMinutes,
     int? remainingSeconds,
+    bool? allowlistMode,
+    List<String>? allowedApps,
     List<String>? blockedApps,
     List<String>? blockedWebsites,
     String? currentFocusGoal,
@@ -943,6 +995,8 @@ class DetoxModeState {
         blockMode: blockMode ?? this.blockMode,
         configuredMinutes: configuredMinutes ?? this.configuredMinutes,
         remainingSeconds: remainingSeconds ?? this.remainingSeconds,
+        allowlistMode: allowlistMode ?? this.allowlistMode,
+        allowedApps: allowedApps ?? this.allowedApps,
         blockedApps: blockedApps ?? this.blockedApps,
         blockedWebsites: blockedWebsites ?? this.blockedWebsites,
         currentFocusGoal: currentFocusGoal ?? this.currentFocusGoal,
@@ -965,6 +1019,8 @@ class DetoxModeState {
         'blockMode': blockMode.name,
         'configuredMinutes': configuredMinutes,
         'remainingSeconds': remainingSeconds,
+        'allowlistMode': allowlistMode,
+        'allowedApps': allowedApps,
         'blockedApps': blockedApps,
         'blockedWebsites': blockedWebsites,
         'currentFocusGoal': currentFocusGoal,
@@ -992,6 +1048,10 @@ class DetoxModeState {
         configuredMinutes: json['configuredMinutes'] as int? ?? 45,
         remainingSeconds: json['remainingSeconds'] as int? ??
             ((json['configuredMinutes'] as int? ?? 45) * 60),
+        allowlistMode: json['allowlistMode'] as bool? ?? true,
+        allowedApps: (json['allowedApps'] as List<dynamic>? ??
+                const ['Phone', 'Messages'])
+            .cast<String>(),
         blockedApps:
             (json['blockedApps'] as List<dynamic>? ?? const []).cast<String>(),
         blockedWebsites: (json['blockedWebsites'] as List<dynamic>? ?? const [])
@@ -1005,9 +1065,10 @@ class DetoxModeState {
             .map((e) => DetoxSessionRecord.fromJson(e as Map<String, dynamic>))
             .toList(),
         scheduleEnabled: json['scheduleEnabled'] as bool? ?? false,
-        scheduleDays: (json['scheduleDays'] as List<dynamic>? ?? const [1, 2, 3, 4, 5])
-            .map((e) => (e as num).toInt())
-            .toList(),
+        scheduleDays:
+            (json['scheduleDays'] as List<dynamic>? ?? const [1, 2, 3, 4, 5])
+                .map((e) => (e as num).toInt())
+                .toList(),
         scheduleStartHour: json['scheduleStartHour'] as int? ?? 9,
         scheduleStartMinute: json['scheduleStartMinute'] as int? ?? 0,
         scheduleEndHour: json['scheduleEndHour'] as int? ?? 17,
@@ -1165,6 +1226,7 @@ class FocusSessionRecord {
   final String id;
   final FocusModeType mode;
   final int durationMinutes;
+  final int durationSeconds;
   final String? taskId;
   final String? taskTitle;
   final int tasksCompletedCount;
@@ -1174,33 +1236,46 @@ class FocusSessionRecord {
     required this.id,
     required this.mode,
     required this.durationMinutes,
+    int? durationSeconds,
     this.taskId,
     this.taskTitle,
     this.tasksCompletedCount = 0,
     required this.completedAt,
-  });
+  }) : durationSeconds = durationSeconds ?? (durationMinutes * 60);
+
+  String get formattedDuration {
+    if (durationSeconds < 60) return '${durationSeconds}s';
+    final mins = durationSeconds ~/ 60;
+    final secs = durationSeconds % 60;
+    return secs == 0 ? '${mins}m' : '${mins}m ${secs}s';
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'mode': mode.name,
         'durationMinutes': durationMinutes,
+        'durationSeconds': durationSeconds,
         'taskId': taskId,
         'taskTitle': taskTitle,
         'tasksCompletedCount': tasksCompletedCount,
         'completedAt': completedAt.toIso8601String(),
       };
 
-  factory FocusSessionRecord.fromJson(Map<String, dynamic> json) =>
-      FocusSessionRecord(
-        id: json['id'] as String,
-        mode: FocusModeType.values.firstWhere(
-          (m) => m.name == json['mode'],
-          orElse: () => FocusModeType.pomodoro,
-        ),
-        durationMinutes: json['durationMinutes'] as int? ?? 25,
-        taskId: json['taskId'] as String?,
-        taskTitle: json['taskTitle'] as String?,
-        tasksCompletedCount: json['tasksCompletedCount'] as int? ?? 0,
-        completedAt: DateTime.parse(json['completedAt'] as String),
-      );
+  factory FocusSessionRecord.fromJson(Map<String, dynamic> json) {
+    final mins = json['durationMinutes'] as int? ?? 0;
+    final secs = json['durationSeconds'] as int? ?? (mins * 60);
+    return FocusSessionRecord(
+      id: json['id'] as String,
+      mode: FocusModeType.values.firstWhere(
+        (m) => m.name == json['mode'],
+        orElse: () => FocusModeType.pomodoro,
+      ),
+      durationMinutes: mins,
+      durationSeconds: secs,
+      taskId: json['taskId'] as String?,
+      taskTitle: json['taskTitle'] as String?,
+      tasksCompletedCount: json['tasksCompletedCount'] as int? ?? 0,
+      completedAt: DateTime.parse(json['completedAt'] as String),
+    );
+  }
 }

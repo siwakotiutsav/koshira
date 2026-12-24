@@ -22,29 +22,23 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  // Clean navigation without the removed AI tab:
-  // 0: My Day · 1: To-Do · 2: Calendar · 3: Focus · 4: Settings
-  static const int _tabMyDay = 0;
-  static const int _tabTodo = 1;
-  static const int _tabCalendar = 2;
-  static const int _tabFocus = 3;
-  static const int _tabSettings = 4;
+  // Radical declutter — strictly 4 top-level tabs:
+  // 0: Home · 1: Tasks · 2: Focus · 3: Settings
+  static const int _tabHome = 0;
+  static const int _tabTasks = 1;
+  static const int _tabFocus = 2;
+  static const int _tabSettings = 3;
 
   static const _navItems = [
     (
-      icon: Icons.wb_sunny_outlined,
-      active: Icons.wb_sunny_rounded,
-      label: 'My Day',
+      icon: Icons.home_outlined,
+      active: Icons.home_rounded,
+      label: 'Home',
     ),
     (
       icon: Icons.checklist_outlined,
       active: Icons.checklist_rounded,
-      label: 'To-Do',
-    ),
-    (
-      icon: Icons.calendar_month_outlined,
-      active: Icons.calendar_month_rounded,
-      label: 'Calendar',
+      label: 'Tasks',
     ),
     (
       icon: Icons.timer_outlined,
@@ -58,7 +52,7 @@ class _HomeShellState extends State<HomeShell> {
     ),
   ];
 
-  int _index = _tabMyDay;
+  int _index = _tabHome;
   late final List<Widget> _screens;
 
   @override
@@ -66,8 +60,8 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     _screens = [
       DashboardScreen(
-        onJumpToTodo: () => _selectTab(_tabTodo),
-        onJumpToCalendar: () => _selectTab(_tabCalendar),
+        onJumpToTodo: () => _selectTab(_tabTasks),
+        onJumpToCalendar: _openFullCalendar,
         onJumpToFocus: () => _selectTab(_tabFocus),
         onJumpToAlarm: _openBriefingAndAlarms,
         onJumpToSettings: () => _selectTab(_tabSettings),
@@ -76,7 +70,6 @@ class _HomeShellState extends State<HomeShell> {
         onJumpToFocus: () => _selectTab(_tabFocus),
         onJumpToSettings: () => _selectTab(_tabSettings),
       ),
-      const CalendarScreen(),
       const FocusHabitsScreen(),
       const SettingsSyncScreen(),
     ];
@@ -86,6 +79,17 @@ class _HomeShellState extends State<HomeShell> {
     final safeIdx = idx.clamp(0, _screens.length - 1);
     if (safeIdx == _index) return;
     setState(() => _index = safeIdx);
+  }
+
+  void _openFullCalendar() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Calendar')),
+          body: const CalendarScreen(),
+        ),
+      ),
+    );
   }
 
   void _openBriefingAndAlarms() {
@@ -107,8 +111,8 @@ class _HomeShellState extends State<HomeShell> {
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxWidth: isExtendedDesktop
-                ? 1120
-                : (isTabletOrDesktop ? 960 : double.infinity),
+                ? 1220
+                : (isTabletOrDesktop ? 980 : double.infinity),
           ),
           child: IndexedStack(index: _index, children: _screens),
         ),

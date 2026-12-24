@@ -154,7 +154,7 @@ class FocusFullscreenScreen extends StatelessWidget {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${(progress * 100).round()}% complete',
+                                'Elapsed ${_formatSeconds(provider.focusActualElapsedSeconds)} · ${(progress * 100).round()}%',
                                 style: TextStyle(
                                   color: Colors.white.withValues(alpha: 0.84),
                                   fontWeight: FontWeight.w600,
@@ -238,7 +238,7 @@ class FocusFullscreenScreen extends StatelessWidget {
                           await provider.completeCurrentFocusBlock();
                         },
                         icon: const Icon(Icons.flag_rounded, size: 18),
-                        label: const Text('Finish Session'),
+                        label: const Text('End & Save Elapsed'),
                       ),
                     ],
                   ),

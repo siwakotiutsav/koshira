@@ -3,6 +3,8 @@ package com.auraday.auraday
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -34,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private val osOverlayChannelName = "com.koshira.app/os_overlay"
     private val micStreamChannelName = "com.koshira.app/mic_stream"
     private var oauthChannel: MethodChannel? = null
+    private var osOverlayChannel: MethodChannel? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingSpeechResult: MethodChannel.Result? = null
     private var activePlayer: MediaPlayer? = null
@@ -92,56 +95,86 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(
+        osOverlayChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             osOverlayChannelName
-        ).setMethodCallHandler { call, result ->
+        )
+        osOverlayChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "hasOverlayPermission" -> {
-                    val ok = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                        Settings.canDrawOverlays(this)
-                    result.success(ok)
+                    result.success(hasOverlayPermission())
                 }
                 "requestOverlayPermission" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                        !Settings.canDrawOverlays(this)
-                    ) {
+                    if (!hasOverlayPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         try {
                             val intent = Intent(
                                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                 Uri.parse("package:$packageName")
-                            )
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
                             startActivity(intent)
                         } catch (_: Exception) {
                             openAppInfoDetails()
                         }
                     }
-                    result.success(true)
+                    result.success(hasOverlayPermission())
                 }
                 "openAppInfoSettings" -> {
                     openAppInfoDetails()
                     result.success(true)
                 }
                 "hasDetoxAccessPermission" -> {
-                    val accOn = KoshiraDetoxAccessibilityService.instance != null
-                    val usageOn = hasUsageStatsPermission()
-                    result.success(accOn || usageOn)
+                    result.success(hasDetoxAccessPermission())
+                }
+                "isDeviceAdminActive" -> {
+                    result.success(isDeviceAdminActive())
+                }
+                "requestDeviceAdmin" -> {
+                    try {
+                        val comp = ComponentName(this, KoshiraDeviceAdminReceiver::class.java)
+                        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp)
+                            putExtra(
+                                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                                "Prevents Koshira from being uninstalled while a scheduled Hard Lock session is active."
+                            )
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        openAppInfoDetails()
+                    }
+                    result.success(isDeviceAdminActive())
                 }
                 "requestUsageStatsPermission" -> {
                     try {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        startActivity(
+                            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
                     } catch (_: Exception) {
                     }
                     result.success(true)
                 }
                 "requestAccessibilityPermission" -> {
                     try {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
                     } catch (_: Exception) {
                     }
                     result.success(true)
                 }
                 "showFloatingTimer", "updateFloatingTimer" -> {
+                    // Only start the foreground overlay service once SYSTEM_ALERT_WINDOW is confirmed granted!
+                    if (!hasOverlayPermission()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
                     val timeText = call.argument<String>("timeText") ?: "25:00"
                     val label = call.argument<String>("label") ?: "Research Mode"
                     val svc = Intent(this, KoshiraOverlayService::class.java).apply {
@@ -172,17 +205,26 @@ class MainActivity : FlutterActivity() {
                 }
                 "syncDetoxNativeConfig" -> {
                     val active = call.argument<Boolean>("active") ?: false
+                    val allowlistMode = call.argument<Boolean>("allowlistMode") ?: true
+                    val allowedApps = call.argument<List<String>>("allowedApps") ?: emptyList()
                     val blocked = call.argument<List<String>>("blockedTokens") ?: emptyList()
+                    val hardLockActive = call.argument<Boolean>("hardLockActive") ?: false
                     val goal = call.argument<String>("goal") ?: "Stay focused on your goal."
                     getSharedPreferences(
                         KoshiraDetoxAccessibilityService.PREFS_NAME,
                         Context.MODE_PRIVATE
                     ).edit()
                         .putBoolean(KoshiraDetoxAccessibilityService.KEY_ACTIVE, active)
+                        .putBoolean(KoshiraDetoxAccessibilityService.KEY_ALLOWLIST_MODE, allowlistMode)
+                        .putStringSet(
+                            KoshiraDetoxAccessibilityService.KEY_ALLOWED_APPS,
+                            allowedApps.toSet()
+                        )
                         .putStringSet(
                             KoshiraDetoxAccessibilityService.KEY_BLOCKED_TOKENS,
                             blocked.toSet()
                         )
+                        .putBoolean(KoshiraDetoxAccessibilityService.KEY_HARD_LOCK_ACTIVE, hardLockActive)
                         .putString(KoshiraDetoxAccessibilityService.KEY_GOAL, goal)
                         .apply()
 
@@ -487,12 +529,54 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Re-check overlay, Detox access, and Device Admin permissions whenever
+        // returning from Android Settings and notify Flutter immediately.
+        mainHandler.post {
+            try {
+                osOverlayChannel?.invokeMethod(
+                    "onPermissionsChanged",
+                    mapOf(
+                        "overlay" to hasOverlayPermission(),
+                        "detoxAccess" to hasDetoxAccessPermission(),
+                        "deviceAdmin" to isDeviceAdminActive()
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun hasOverlayPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            Settings.canDrawOverlays(this)
+    }
+
+    private fun hasDetoxAccessPermission(): Boolean {
+        val accOn = KoshiraDetoxAccessibilityService.instance != null
+        val usageOn = hasUsageStatsPermission()
+        return accOn || usageOn
+    }
+
+    private fun isDeviceAdminActive(): Boolean {
+        return try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val comp = ComponentName(this, KoshiraDeviceAdminReceiver::class.java)
+            dpm.isAdminActive(comp)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun openAppInfoDetails() {
         try {
             val intent = Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:$packageName")
-            )
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             startActivity(intent)
         } catch (_: Exception) {
         }

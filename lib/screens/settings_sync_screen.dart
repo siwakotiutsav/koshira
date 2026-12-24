@@ -13,6 +13,7 @@ import 'ai_voice_preferences_screen.dart';
 import 'alarm_briefing_screen.dart';
 import 'product_tour_screen.dart';
 import 'reminders_screen.dart';
+import 'research_detox_screens.dart';
 import 'updates_screen.dart';
 
 class SettingsSyncScreen extends StatefulWidget {
@@ -106,6 +107,20 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                       builder: (_) => const VoicePreferencesScreen(),
                     ),
                   ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.shield_outlined),
+                  title: const Text('Detox Hard Lock Rules'),
+                  subtitle: Text(
+                    provider.isDetoxHardLocked
+                        ? 'Hard Locked (${provider.detoxHardLockRemainingLabel})'
+                        : (provider.detoxMode.allowlistMode
+                            ? 'Allowlist Hard Lock · ${provider.detoxMode.allowedApps.length} allowed apps'
+                            : 'Blocklist · ${provider.detoxMode.blockedApps.length} apps, ${provider.detoxMode.blockedWebsites.length} sites'),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showConfigureDetoxBlockListDialog(context),
                 ),
                 const Divider(height: 1),
                 ListTile(

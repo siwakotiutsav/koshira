@@ -618,12 +618,17 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
       (
         KoshiraVoiceType.deviceVoice,
         'Device Voice (Default)',
-        'Uses your device\'s best installed natural OS voice + native push-to-talk STT with zero extra memory or battery overhead.',
+        'Uses your device\'s best installed OS/NPU natural voice — lightweight, instant, zero extra download.',
       ),
       (
-        KoshiraVoiceType.geminiLiveByok,
-        'Gemini Live Voice (BYOK)',
-        'Streams natural voice via Gemini Multimodal Live API using your own free Google AI Studio key (auto-falls back to Device Voice on limit/error).',
+        KoshiraVoiceType.kokoroFemale,
+        'Koshira Studio Female — af_heart',
+        'On-demand offline Kokoro AI voice (download ~110 MB in Settings). Instant preloaded playback with zero fallback.',
+      ),
+      (
+        KoshiraVoiceType.kokoroMale,
+        'Koshira Studio Male — am_michael',
+        'On-demand offline Kokoro AI voice (download ~110 MB in Settings). Instant preloaded playback with zero fallback.',
       ),
     ];
 
@@ -639,7 +644,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Koshira stays fast and lightweight by using your device\'s natural voice by default, with optional Gemini Multimodal Live (BYOK) for push-to-talk sessions.',
+          'Koshira uses your device\'s natural OS voice by default to keep installers tiny. You can download the 2-voice Kokoro Studio pack on demand anytime in Settings → Voice.',
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.86),
             fontSize: 12.5,

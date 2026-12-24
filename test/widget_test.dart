@@ -1,28 +1,26 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
 import 'package:auraday/screens/ai_assistant_screen.dart';
-import 'package:auraday/screens/ai_voice_preferences_screen.dart';
-import 'package:auraday/screens/dashboard_screen.dart';
 import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
-import 'package:auraday/services/gemini_live_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
 import 'package:auraday/services/ics_import_service.dart';
+import 'package:auraday/services/kokoro_tts_service.dart';
 import 'package:auraday/services/koshira_voice_service.dart';
 import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
 import 'package:auraday/services/productivity_command_engine.dart';
 import 'package:auraday/services/reminder_service.dart';
+import 'package:auraday/services/secure_key_storage.dart';
 import 'package:auraday/services/speech_manager.dart';
 import 'package:auraday/services/update_service.dart';
 import 'package:auraday/services/weather_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:auraday/theme/aura_theme.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -178,8 +176,8 @@ END:VCALENDAR''';
     });
   });
 
-  group('v4.5.0 Gemini Live (BYOK), Device Voice Fallback & Secure Key Storage', () {
-    test('ranks natural/enhanced OS voices above legacy voices', () {
+  group('v5.0.0 On-Demand 2-Voice Kokoro (Zero Fallback) & Device Voice', () {
+    test('ranks natural/enhanced OS voices above legacy voices and enforces exactly 2 Kokoro voices', () {
       final voices = [
         {'name': 'Microsoft Zira Desktop', 'locale': 'en-US'},
         {'name': 'Microsoft Aria Online (Natural)', 'locale': 'en-US'},
@@ -199,406 +197,154 @@ END:VCALENDAR''';
       expect(bestFemale?['name'], 'Microsoft Aria Online (Natural)');
       expect(bestMale?['name'], 'Microsoft Andrew Online (Natural)');
       expect(KoshiraVoiceChoice.values.length, 2);
+      expect(
+        KoshiraVoiceType.values,
+        [
+          KoshiraVoiceType.deviceVoice,
+          KoshiraVoiceType.kokoroFemale,
+          KoshiraVoiceType.kokoroMale,
+        ],
+      );
+      expect(KokoroTtsService.speakerIdFor(KoshiraVoiceType.kokoroFemale), 3);
+      expect(KokoroTtsService.speakerIdFor(KoshiraVoiceType.kokoroMale), 16);
     });
 
-    test('wraps 24kHz PCM into valid WAV, excludes API key from plaintext JSON, and auto-falls back to Device Voice when Gemini key is missing', () async {
+    test('enforces ZERO SILENT FALLBACK to Device Voice when Kokoro is selected (uninstalled OR synthesis error) and supports instant preloaded playback', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});
 
-      // 0. v4.5.1 Gemini Live WebSocket URI & API key sanitization / masking
+      // SecureKeyStorage sanitization & masking still clean
       const dirtyKey = '  "AIzaSyDemoTestKey9876543210#fragment"  ';
-      final cleanKey = GeminiLiveService.sanitizeApiKey(dirtyKey);
-      expect(cleanKey, 'AIzaSyDemoTestKey9876543210');
+      expect(SecureKeyStorage.sanitizeApiKey(dirtyKey), 'AIzaSyDemoTestKey9876543210');
+      expect(SecureKeyStorage.maskApiKey(dirtyKey), '...3210');
 
-      final wsUri = GeminiLiveService.buildWebSocketUri(dirtyKey);
-      expect(wsUri.scheme, 'wss');
-      expect(wsUri.hasPort, isFalse);
-      expect(
-        wsUri.toString(),
-        'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=AIzaSyDemoTestKey9876543210',
-      );
-      expect(wsUri.toString().contains(':0'), isFalse);
-      expect(wsUri.toString().contains('#'), isFalse);
-      expect(wsUri.toString().startsWith('https://'), isFalse);
-
-      final maskedErr = GeminiLiveService.sanitizeErrorMessage(
-        "Connection to 'https://generativelanguage.googleapis.com/ws?key=AIzaSyDemoTestKey9876543210' failed",
-        apiKey: cleanKey,
-      );
-      expect(maskedErr.contains('AIzaSyDemoTestKey9876543210'), isFalse);
-      expect(maskedErr, contains('...3210'));
-
-      // 1. PCM -> WAV container header verification
-      final fakePcm = Uint8List.fromList(List<int>.filled(480, 0));
-      final wav = GeminiLiveService.wrapPcm16AsWav(fakePcm, sampleRate: 24000);
-      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
-      expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
-      expect(wav.length, 44 + fakePcm.length);
-
-      // 2. AiSettings.toJson() must NEVER serialize the Gemini API key into plaintext prefs
+      // AiSettings.toJson() never leaks API key in plaintext
       const settingsWithKey = AiSettings(
         provider: AiProviderType.gemini,
         model: 'gemini-2.5-flash',
         geminiApiKey: 'TEST_SECRET_DO_NOT_SERIALIZE',
       );
-      final json = settingsWithKey.toJson();
-      expect(json.containsKey('geminiApiKey'), isFalse);
-      expect(AiProviderType.values, [AiProviderType.gemini]);
+      expect(settingsWithKey.toJson().containsKey('geminiApiKey'), isFalse);
 
-      // 3. Legacy v4.1.x/v4.5.0 prefs safely migrate to Device Voice & quiet-by-default toggles
+      // Legacy geminiLiveByok prefs migrate safely to deviceVoice
       final migrated = KoshiraVoiceSettings.fromJson({
-        'voiceType': 'koshiraFemaleAfHeart',
+        'voiceType': 'geminiLiveByok',
         'voiceChoice': 'bestFemale',
         'speakMorningBriefing': true,
-        'speakResearchAnnouncements': true,
-        'speakTaskReminders': true,
       });
       expect(migrated.voiceType, KoshiraVoiceType.deviceVoice);
       expect(migrated.speakMorningBriefing, isFalse);
-      expect(migrated.speakResearchAnnouncements, isFalse);
-      expect(migrated.speakTaskReminders, isFalse);
-      expect(migrated.speechPolicyVersion, KoshiraVoiceSettings.currentSpeechPolicyVersion);
 
-      // 4. Gemini Live BYOK selected with no API key -> clean error & automatic fallback to Device Voice
+      // Isolated temp dir so Kokoro is definitely NOT installed initially
+      final tempDir = await Directory.systemTemp.createTemp('koshira_kokoro_test_');
+      try {
+        final kokoro = KokoroTtsService(baseDirProvider: () async => tempDir.path);
+        final mgr = SpeechManager(kokoro: kokoro);
+
+        // 1. Kokoro Female selected when NOT downloaded -> MUST NOT fall back to Device Voice!
+        const kokoroFemalePrefs = KoshiraVoiceSettings(
+          voiceType: KoshiraVoiceType.kokoroFemale,
+        );
+        await mgr.play('Good morning from Koshira.', kokoroFemalePrefs);
+        expect(mgr.deviceTtsInvokedOnLastSpeech, isFalse);
+        expect(mgr.lastError, isNotNull);
+        expect(mgr.lastError!.message, contains('not downloaded'));
+
+        // 2. Kokoro synthesis failure -> MUST NOT fall back to Device Voice!
+        final kokoroFailing = KokoroTtsService(
+          baseDirProvider: () async => tempDir.path,
+          testSynthOverride: (_, _, _) async => const KokoroSynthesisResult(
+            success: false,
+            error: 'Simulated ONNX runtime failure',
+          ),
+        );
+        final mgrFail = SpeechManager(kokoro: kokoroFailing);
+        await mgrFail.play('Test zero fallback on error', kokoroFemalePrefs);
+        expect(mgrFail.deviceTtsInvokedOnLastSpeech, isFalse);
+        expect(mgrFail.lastError, isNotNull);
+        expect(mgrFail.lastError!.message, contains('Simulated ONNX runtime failure'));
+        expect(mgrFail.lastUsedEngine, contains('Kokoro'));
+
+        // 3. Kokoro succeeds -> speaks strictly via Kokoro (never touches Device TTS)
+        final fakeWav = File('${tempDir.path}${Platform.pathSeparator}test_out.wav')
+          ..writeAsBytesSync(List<int>.filled(64, 0));
+        final kokoroOk = KokoroTtsService(
+          baseDirProvider: () async => tempDir.path,
+          testSynthOverride: (_, _, _) async => KokoroSynthesisResult(
+            success: true,
+            wavPath: fakeWav.path,
+            synthesisMs: 4,
+            fromCache: true,
+          ),
+        );
+        final mgrOk = SpeechManager(kokoro: kokoroOk);
+        await mgrOk.play(
+          'Instant cached cue',
+          const KoshiraVoiceSettings(voiceType: KoshiraVoiceType.kokoroMale),
+        );
+        expect(mgrOk.deviceTtsInvokedOnLastSpeech, isFalse);
+        expect(mgrOk.lastError, isNull);
+        expect(mgrOk.lastUsedEngine, contains('am_michael'));
+
+        // 4. Device Voice explicitly selected -> invokes Device Voice cleanly
+        await mgrOk.play(
+          'Device voice check',
+          const KoshiraVoiceSettings(voiceType: KoshiraVoiceType.deviceVoice),
+        );
+        expect(mgrOk.deviceTtsInvokedOnLastSpeech, isTrue);
+
+        // Queue / pause / cancel controls
+        await mgrOk.pause();
+        await mgrOk.resume();
+        await mgrOk.cancelAll();
+        expect(mgrOk.isSpeaking, isFalse);
+        expect(mgrOk.queuedCount, 0);
+      } finally {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      }
+    });
+  });
+
+  group('v5.0.0 Focus / Research Actual Elapsed Time Bug Fix', () {
+    test('saves ONLY actual elapsed duration when ending a 25m/50m session early (never full planned duration)', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
       final provider = AuraProvider();
       await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
-      expect(provider.voicePrefs.voiceType, KoshiraVoiceType.deviceVoice);
 
-      await provider.setVoiceType(KoshiraVoiceType.geminiLiveByok);
-      await provider.speakText('Reminder: submit physics lab.');
-      expect(provider.voiceService.usedFallbackOnLastSpeech, isTrue);
-      expect(provider.lastSpeechError, isNotNull);
-      expect(provider.lastSpeechError!.message, contains('Google AI Studio'));
+      // Start a 50-minute Deep Work Research session
+      await provider.setResearchProject('Optics Thesis');
+      await provider.startResearchFocusSession(minutes: 50, openFullscreen: false);
+      expect(provider.focusDurationSeconds, 50 * 60);
+      expect(provider.isFocusRunning, isTrue);
 
-      // Queue / pause / cancel controls remain rock-solid
-      await provider.speakText('First update', enqueue: true);
-      await provider.pauseSpeaking();
-      await provider.resumeSpeaking();
-      await provider.cancelAllSpeech();
-      expect(provider.isSpeaking, isFalse);
-      expect(provider.queuedSpeechCount, 0);
+      // End session early after ONLY 10 seconds -> MUST log 10s (0m), NEVER 50m!
+      await provider.completeCurrentFocusBlock(elapsedSecondsOverride: 10);
+      expect(provider.focusHistory.length, 1);
+      expect(provider.focusHistory.first.durationSeconds, 10);
+      expect(provider.focusHistory.first.durationMinutes, 0);
+      expect(provider.focusHistory.first.formattedDuration, '10s');
+      expect(provider.focusSecondsToday, 10);
+      expect(provider.focusMinutesToday, 0);
+      expect(provider.researchMode.history.length, 1);
+      expect(provider.researchMode.history.first.durationSeconds, 10);
+      expect(provider.researchMode.history.first.formattedDuration, '10s');
+      expect(provider.researchMode.focusMinutesToday, 0);
+      expect(provider.researchMode.focusMinutesThisWeek, 0);
+
+      // Start another 50-minute session and end after 12m 15s (735 seconds) -> logs 12m 15s, NOT 50m!
+      await provider.startResearchFocusSession(minutes: 50, openFullscreen: false);
+      await provider.completeCurrentFocusBlock(elapsedSecondsOverride: 735);
+      expect(provider.focusHistory.first.durationSeconds, 735);
+      expect(provider.focusHistory.first.durationMinutes, 12);
+      expect(provider.focusHistory.first.formattedDuration, '12m 15s');
+      expect(provider.focusMinutesToday, 12);
+      expect(provider.researchMode.focusMinutesToday, 12);
+      expect(provider.researchMode.focusMinutesThisWeek, 12);
       provider.dispose();
-    });
-
-    test('v4.6.0 Gemini Live sends models/gemini-live-1 + AUDIO modality, waits for setupComplete, and surfaces closeCode/closeReason/rawErrorFrame', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-
-      // 1. Verify setup payload contract directly
-      final payload = GeminiLiveService.buildSetupPayload(
-        voiceChoice: KoshiraVoiceChoice.bestFemale,
-        systemInstruction: 'Read clearly.',
-      );
-      final setup = payload['setup'] as Map<String, dynamic>;
-      expect(setup['model'], 'models/gemini-live-1');
-      final genCfg = setup['generationConfig'] as Map<String, dynamic>;
-      expect(genCfg['responseModalities'], ['AUDIO']);
-
-      // 2. Local WebSocket server: rejects setup with raw JSON error + closeCode 1008 + closeReason
-      final serverReject = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      var rejectClientContentReceived = false;
-      Map<String, dynamic>? receivedSetup;
-      serverReject.listen((req) async {
-        final ws = await WebSocketTransformer.upgrade(req);
-        ws.listen((data) async {
-          final frame = jsonDecode(data as String) as Map<String, dynamic>;
-          if (frame.containsKey('setup')) {
-            receivedSetup = frame['setup'] as Map<String, dynamic>;
-            ws.add(jsonEncode({
-              'error': {'code': 400, 'message': 'Model access denied for key'},
-            }));
-            await ws.close(1008, 'Model policy rejected');
-          } else if (frame.containsKey('clientContent')) {
-            rejectClientContentReceived = true;
-          }
-        });
-      });
-
-      try {
-        final svcReject = GeminiLiveService(
-          socketConnector: (_) =>
-              WebSocket.connect('ws://127.0.0.1:${serverReject.port}'),
-        );
-        final resReject = await svcReject.synthesizeSpeechTurn(
-          apiKey: 'AIzaSyFakeKeyForTest9999',
-          textToSpeak: 'Preview voice test',
-          voiceChoice: KoshiraVoiceChoice.bestFemale,
-        );
-        expect(receivedSetup?['model'], 'models/gemini-live-1');
-        expect(
-          (receivedSetup?['generationConfig'] as Map?)?['responseModalities'],
-          ['AUDIO'],
-        );
-        expect(rejectClientContentReceived, isFalse);
-        expect(resReject.success, isFalse);
-        expect(resReject.closeCode, 1008);
-        expect(resReject.closeReason, 'Model policy rejected');
-        expect(resReject.rawErrorFrame, contains('Model access denied'));
-        expect(resReject.error, contains('closeCode=1008'));
-        expect(resReject.error, contains('Model policy rejected'));
-        expect(resReject.error, contains('Model access denied'));
-        expect(resReject.error!.contains('AIzaSyFakeKeyForTest9999'), isFalse);
-      } finally {
-        await serverReject.close(force: true);
-      }
-
-      // 3. Local WebSocket server: enforces setupComplete BEFORE clientContent, returns audio + turnComplete
-      final serverOk = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      var sentSetupComplete = false;
-      var clientContentArrivedBeforeSetup = false;
-      serverOk.listen((req) async {
-        final ws = await WebSocketTransformer.upgrade(req);
-        ws.listen((data) async {
-          final frame = jsonDecode(data as String) as Map<String, dynamic>;
-          if (frame.containsKey('setup')) {
-            await Future<void>.delayed(const Duration(milliseconds: 60));
-            sentSetupComplete = true;
-            ws.add(jsonEncode({'setupComplete': {}}));
-          } else if (frame.containsKey('clientContent')) {
-            if (!sentSetupComplete) {
-              clientContentArrivedBeforeSetup = true;
-            }
-            final fakePcm = Uint8List.fromList(List<int>.filled(320, 7));
-            ws.add(jsonEncode({
-              'serverContent': {
-                'modelTurn': {
-                  'parts': [
-                    {
-                      'inlineData': {
-                        'mimeType': 'audio/pcm;rate=24000',
-                        'data': base64Encode(fakePcm),
-                      },
-                    },
-                  ],
-                },
-                'turnComplete': true,
-              },
-            }));
-          }
-        });
-      });
-
-      try {
-        final svcOk = GeminiLiveService(
-          socketConnector: (_) =>
-              WebSocket.connect('ws://127.0.0.1:${serverOk.port}'),
-        );
-        final resOk = await svcOk.synthesizeSpeechTurn(
-          apiKey: 'AIzaSyFakeKeyForTest9999',
-          textToSpeak: 'Hello from Koshira',
-          voiceChoice: KoshiraVoiceChoice.bestMale,
-        );
-        expect(clientContentArrivedBeforeSetup, isFalse);
-        expect(resOk.success, isTrue);
-        expect(resOk.audioWavPath, isNotNull);
-        final f = File(resOk.audioWavPath!);
-        expect(f.existsSync(), isTrue);
-        if (f.existsSync()) f.deleteSync();
-      } finally {
-        await serverOk.close(force: true);
-      }
-
-      // 4. Local WebSocket server: setupComplete succeeds, then closes with 1011 & reason without audio
-      final serverNoAudio = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      serverNoAudio.listen((req) async {
-        final ws = await WebSocketTransformer.upgrade(req);
-        ws.listen((data) async {
-          final frame = jsonDecode(data as String) as Map<String, dynamic>;
-          if (frame.containsKey('setup')) {
-            ws.add(jsonEncode({'setupComplete': {}}));
-          } else if (frame.containsKey('clientContent')) {
-            await ws.close(1011, 'Upstream audio stream empty');
-          }
-        });
-      });
-
-      try {
-        final svcNoAudio = GeminiLiveService(
-          socketConnector: (_) =>
-              WebSocket.connect('ws://127.0.0.1:${serverNoAudio.port}'),
-        );
-        final resNoAudio = await svcNoAudio.synthesizeSpeechTurn(
-          apiKey: 'AIzaSyFakeKeyForTest9999',
-          textToSpeak: 'Test no audio close',
-          voiceChoice: KoshiraVoiceChoice.bestFemale,
-        );
-        expect(resNoAudio.success, isFalse);
-        expect(resNoAudio.closeCode, 1011);
-        expect(resNoAudio.closeReason, 'Upstream audio stream empty');
-        expect(resNoAudio.error, contains('closeCode=1011'));
-        expect(resNoAudio.error, contains('Upstream audio stream empty'));
-      } finally {
-        await serverNoAudio.close(force: true);
-      }
-    });
-
-    test('v4.6.2 Managed Gemini Live session reuses single pre-warmed socket, auto-reconnects after idle close, enforces 2s first-audio timeout & respects toggle/lifecycle gating', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-
-      // 1. Single persistent pre-warmed socket reused across 3 consecutive utterances + auto-reconnect after server drop
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      int connectCount = 0;
-      int setupCount = 0;
-      int clientContentCount = 0;
-      WebSocket? latestServerSocket;
-
-      server.listen((req) async {
-        connectCount++;
-        final ws = await WebSocketTransformer.upgrade(req);
-        latestServerSocket = ws;
-        ws.listen((data) {
-          final frame = jsonDecode(data as String) as Map<String, dynamic>;
-          if (frame.containsKey('setup')) {
-            setupCount++;
-            ws.add(jsonEncode({'setupComplete': {}}));
-          } else if (frame.containsKey('clientContent')) {
-            clientContentCount++;
-            final fakePcm = Uint8List.fromList(List<int>.filled(320, 9));
-            ws.add(jsonEncode({
-              'serverContent': {
-                'modelTurn': {
-                  'parts': [
-                    {
-                      'inlineData': {
-                        'mimeType': 'audio/pcm;rate=24000',
-                        'data': base64Encode(fakePcm),
-                      },
-                    },
-                  ],
-                },
-                'turnComplete': true,
-              },
-            }));
-          }
-        });
-      });
-
-      final svc = GeminiLiveService(
-        socketConnector: (_) =>
-            WebSocket.connect('ws://127.0.0.1:${server.port}'),
-      );
-      final mgr = SpeechManager(geminiLive: svc);
-
-      try {
-        // Eligibility gate: ALL speech toggles OFF -> must NOT open socket on prewarm!
-        const quietSettings = KoshiraVoiceSettings(
-          voiceType: KoshiraVoiceType.geminiLiveByok,
-        );
-        expect(quietSettings.hasAnySpeechToggleEnabled, isFalse);
-        final skipped = await mgr.prewarmGeminiLiveIfEligible(
-          quietSettings,
-          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
-        );
-        expect(skipped, isFalse);
-        expect(connectCount, 0);
-        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
-
-        // Enable one toggle -> pre-warms cleanly in foreground (1 connection, 1 setup)
-        final enabledSettings = quietSettings.copyWith(
-          speakMorningBriefing: true,
-        );
-        expect(enabledSettings.hasAnySpeechToggleEnabled, isTrue);
-        final warmed = await mgr.prewarmGeminiLiveIfEligible(
-          enabledSettings,
-          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
-        );
-        expect(warmed, isTrue);
-        expect(svc.isReady, isTrue);
-        expect(connectCount, 1);
-        expect(setupCount, 1);
-
-        // Reuse the SAME open socket across 3 consecutive utterances (zero reconnects!)
-        for (final prompt in const [
-          'Preview Voice utterance',
-          'Morning Briefing summary',
-          'Research session prompt',
-        ]) {
-          final res = await svc.synthesizeSpeechTurn(
-            apiKey: 'AIzaSyFakeKeyForTest4620',
-            textToSpeak: prompt,
-            voiceChoice: KoshiraVoiceChoice.bestFemale,
-          );
-          expect(res.success, isTrue);
-          expect(res.audioWavPath, isNotNull);
-          final f = File(res.audioWavPath!);
-          if (f.existsSync()) f.deleteSync();
-        }
-        expect(connectCount, 1);
-        expect(setupCount, 1);
-        expect(clientContentCount, 3);
-        expect(svc.isReady, isTrue);
-
-        // Simulate idle/server drop -> resets state to disconnected & transparently reconnects on next call
-        await latestServerSocket?.close(1001, 'Idle timeout');
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
-
-        final reconnectedRes = await svc.synthesizeSpeechTurn(
-          apiKey: 'AIzaSyFakeKeyForTest4620',
-          textToSpeak: 'After idle reconnect',
-          voiceChoice: KoshiraVoiceChoice.bestFemale,
-        );
-        expect(reconnectedRes.success, isTrue);
-        expect(connectCount, 2);
-        expect(setupCount, 2);
-        if (reconnectedRes.audioWavPath != null) {
-          final f = File(reconnectedRes.audioWavPath!);
-          if (f.existsSync()) f.deleteSync();
-        }
-
-        // Lifecycle pause/minimize -> immediately closes WebSocket & mutes
-        await mgr.setLifecycleMuted(true);
-        expect(svc.sessionState, GeminiLiveSessionState.disconnected);
-        expect(svc.isReady, isFalse);
-
-        // Lifecycle resume -> silently re-prewarms socket without speaking
-        await mgr.setLifecycleMuted(false);
-        final rewarmed = await mgr.prewarmGeminiLiveIfEligible(
-          enabledSettings,
-          geminiApiKey: 'AIzaSyFakeKeyForTest4620',
-        );
-        expect(rewarmed, isTrue);
-        expect(svc.isReady, isTrue);
-        expect(connectCount, 3);
-        expect(mgr.lastSpokenText, isEmpty);
-      } finally {
-        await svc.closeSession();
-        await server.close(force: true);
-      }
-
-      // 2. Fast first-audio timeout (~250ms in test, 2000ms default in prod) falls back quickly without hanging
-      final stallServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      stallServer.listen((req) async {
-        final ws = await WebSocketTransformer.upgrade(req);
-        ws.listen((data) {
-          final frame = jsonDecode(data as String) as Map<String, dynamic>;
-          if (frame.containsKey('setup')) {
-            ws.add(jsonEncode({'setupComplete': {}}));
-          }
-          // Intentionally never send audio on clientContent to simulate cold/stalled socket
-        });
-      });
-
-      final fastTimeoutSvc = GeminiLiveService(
-        socketConnector: (_) =>
-            WebSocket.connect('ws://127.0.0.1:${stallServer.port}'),
-        firstAudioTimeout: const Duration(milliseconds: 250),
-      );
-      try {
-        final sw = Stopwatch()..start();
-        final stallRes = await fastTimeoutSvc.synthesizeSpeechTurn(
-          apiKey: 'AIzaSyFakeKeyForTest4620',
-          textToSpeak: 'Stalled socket test',
-          voiceChoice: KoshiraVoiceChoice.bestFemale,
-        );
-        sw.stop();
-        expect(stallRes.success, isFalse);
-        expect(stallRes.error, contains('timed out waiting for first audio'));
-        expect(sw.elapsedMilliseconds, lessThan(2000));
-        expect(fastTimeoutSvc.sessionState, GeminiLiveSessionState.disconnected);
-      } finally {
-        await fastTimeoutSvc.closeSession();
-        await stallServer.close(force: true);
-      }
     });
   });
 
@@ -802,38 +548,72 @@ END:VCALENDAR''';
     });
   });
 
-  group('v4.5.0 Hardened Detox Mode (Background Matching & Scheduled Cold-Turkey Lock)', () {
-    test('matches foreground process exe names and browser titles accurately', () {
-      final hitExe = AuraProvider.matchBlockedTarget(
-        exeName: 'Discord.exe',
-        windowTitle: 'General - Discord',
-        blockedApps: const ['Discord', 'Instagram'],
-        blockedWebsites: const ['reddit.com'],
+  group('v5.0.0 Hard Lock Detox Mode (Allowlist Enforcement & Unbreakable Schedule)', () {
+    test('enforces allowlist-based Hard Lock (allows Koshira, OS essentials & allowedApps; locks every other app) and website blocklist', () {
+      // Allowlist mode: VS Code is allowed, Explorer/Koshira are OS essentials, Discord & Spotify are LOCKED!
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'code.exe',
+          windowTitle: 'aura_provider.dart - Visual Studio Code',
+          allowlistMode: true,
+          allowedApps: const ['Code', 'Notion'],
+        ),
+        isNull,
       );
-      expect(hitExe, 'Discord');
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'koshira.exe',
+          windowTitle: 'Koshira',
+          allowlistMode: true,
+          allowedApps: const ['Code'],
+        ),
+        isNull,
+      );
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'Discord.exe',
+          windowTitle: 'General - Discord',
+          allowlistMode: true,
+          allowedApps: const ['Code', 'Notion'],
+        ),
+        'Discord',
+      );
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'chrome.exe',
+          windowTitle: 'r/physics - Reddit - Google Chrome',
+          allowlistMode: true,
+          allowedApps: const ['Chrome'],
+          blockedWebsites: const ['reddit.com', 'youtube.com'],
+        ),
+        'reddit.com',
+      );
 
-      final hitSite = AuraProvider.matchBlockedTarget(
-        exeName: 'chrome.exe',
-        windowTitle: 'r/physics - Reddit - Google Chrome',
-        blockedApps: const ['Discord'],
-        blockedWebsites: const ['reddit.com', 'youtube.com'],
+      // Blocklist mode still works when allowlistMode == false
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'Discord.exe',
+          windowTitle: 'General - Discord',
+          allowlistMode: false,
+          blockedApps: const ['Discord'],
+        ),
+        'Discord',
       );
-      expect(hitSite, 'reddit.com');
-
-      final miss = AuraProvider.matchBlockedTarget(
-        exeName: 'code.exe',
-        windowTitle: 'aura_provider.dart - Visual Studio Code',
-        blockedApps: const ['Discord'],
-        blockedWebsites: const ['reddit.com'],
+      expect(
+        AuraProvider.matchDetoxEnforcementTarget(
+          exeName: 'code.exe',
+          windowTitle: 'VS Code',
+          allowlistMode: false,
+          blockedApps: const ['Discord'],
+        ),
+        isNull,
       );
-      expect(miss, isNull);
     });
 
-    test('enforces Scheduled Cold-Turkey Lock (blocks disabling, pausing, cancelling & blocklist edits while inside window)', () async {
+    test('enforces Unbreakable Scheduled Hard Lock (blocks disabling, pausing, cancelling & allowlist/schedule edits while inside window)', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       final now = DateTime.now();
 
-      // Model-level check: active window around current minute
       const activeSchedule = DetoxModeState(
         scheduleEnabled: true,
         scheduleDays: [1, 2, 3, 4, 5, 6, 7],
@@ -841,21 +621,22 @@ END:VCALENDAR''';
         scheduleStartMinute: 0,
         scheduleEndHour: 23,
         scheduleEndMinute: 59,
-        blockedApps: ['Discord'],
+        allowlistMode: true,
+        allowedApps: ['Phone', 'Messages'],
       );
-      expect(activeSchedule.isColdTurkeyLockedAt(now), isTrue);
+      expect(activeSchedule.isHardLockActiveAt(now), isTrue);
       expect(activeSchedule.remainingLockDuration(now).inMinutes, greaterThanOrEqualTo(0));
 
-      // Provider-level enforcement
       final provider = AuraProvider();
       await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
       await provider.updateDetoxConfig(
-        blockedApps: ['Discord'],
+        allowlistMode: true,
+        allowedApps: ['Phone', 'VS Code'],
         blockedWebsites: ['reddit.com'],
         focusGoal: 'Finish thesis chapter',
       );
 
-      // Enable an all-day schedule covering right now -> immediately locks & activates Detox
+      // Enable an all-day schedule covering right now -> immediately Hard Locks & activates Detox
       final enabled = await provider.updateDetoxSchedule(
         scheduleEnabled: true,
         scheduleDays: const [1, 2, 3, 4, 5, 6, 7],
@@ -865,21 +646,22 @@ END:VCALENDAR''';
         endMinute: 59,
       );
       expect(enabled, isTrue);
-      expect(provider.isDetoxColdTurkeyLocked, isTrue);
+      expect(provider.isDetoxHardLocked, isTrue);
       expect(provider.detoxMode.status, DetoxStatus.active);
       expect(provider.detoxMode.blockMode, DetoxBlockMode.hardBlock);
 
-      // Attempting to disable schedule, edit blocklist, pause, or cancel MUST be rejected!
+      // Attempting to disable schedule, edit allowlist/blocklist, pause, or cancel MUST be rejected!
       expect(await provider.updateDetoxSchedule(scheduleEnabled: false), isFalse);
       expect(
-        await provider.updateDetoxConfig(blockedApps: const []),
+        await provider.updateDetoxConfig(allowedApps: const ['Discord'], allowlistMode: false),
         isFalse,
       );
       expect(await provider.pauseDetoxSession(), isFalse);
       expect(await provider.stopDetoxSession(completed: false), isFalse);
 
-      // Blocklist & active session remain intact
-      expect(provider.detoxMode.blockedApps, ['Discord']);
+      // Allowlist & active session remain strictly intact
+      expect(provider.detoxMode.allowlistMode, isTrue);
+      expect(provider.detoxMode.allowedApps, ['Phone', 'VS Code']);
       expect(provider.detoxMode.status, DetoxStatus.active);
       provider.dispose();
     });
@@ -977,8 +759,8 @@ END:VCALENDAR''';
     });
   });
 
-  group('Koshira v4.5.0 End-to-End Widget Tests', () {
-    testWidgets('verifies Unified Research Mode, Scheduled Cold-Turkey Lock UI, 5s Detox Overlay & Gemini Live BYOK Voice Settings', (
+  group('Koshira v5.0.0 End-to-End Widget Tests', () {
+    testWidgets('verifies strictly 4-Tab Shell (Home, Tasks, Focus, Settings), Morning Briefing Play button, Research+Detox Hard Lock UI & On-Demand 2-Voice Kokoro Settings', (
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
@@ -990,39 +772,37 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Verify clean navigation (AI tab removed from bottom nav / rail)
-      expect(find.text('My Day'), findsWidgets);
-      expect(find.text('To-Do'), findsWidgets);
-      expect(find.text('Calendar'), findsWidgets);
-      expect(find.text('AI'), findsNothing);
+      // Strictly 4 top-level tabs: Home, Tasks, Focus, Settings (NO AI or Calendar tab!)
+      expect(find.text('Home'), findsWidgets);
+      expect(find.text('Tasks'), findsWidgets);
       expect(find.text('Focus'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
+      expect(find.text('My Day'), findsNothing);
+      expect(find.text('AI'), findsNothing);
 
-      final homeScrollable = find
-          .descendant(
-            of: find.byType(DashboardScreen),
-            matching: find.byType(Scrollable),
-          )
-          .first;
-      await tester.scrollUntilVisible(
-        find.text('Morning Briefing Summary'),
-        280,
-        scrollable: homeScrollable,
-      );
-      expect(find.text('Morning Briefing Summary'), findsWidgets);
+      final rail = tester.widgetList<NavigationRail>(find.byType(NavigationRail));
+      final bar = tester.widgetList<NavigationBar>(find.byType(NavigationBar));
+      if (rail.isNotEmpty) {
+        expect(rail.first.destinations.length, 4);
+      } else {
+        expect(bar.first.destinations.length, 4);
+      }
 
-      // Verify To-Do and Calendar tabs switch cleanly with updated indices
-      await tester.tap(find.text('To-Do').first);
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(find.text('Calendar').first);
+      // Home displays Live Weather + Morning Briefing card with instant Play button
+      expect(find.text('Play Morning Briefing'), findsOneWidget);
+
+      // Switch to Tasks tab cleanly
+      await tester.tap(find.text('Tasks').first);
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Focus tab -> Unified Research Mode (NO redundant duplicate Focus Sessions section!)
+      // Focus tab -> Unified Research Mode & Detox Hard Lock Mode side by side
       await tester.tap(find.text('Focus').first);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Research & Detox'), findsOneWidget);
+      expect(find.text('Focus · Research & Detox'), findsOneWidget);
       expect(find.text('Research Mode'), findsOneWidget);
-      expect(find.text('Focus Sessions'), findsNothing);
+      expect(find.text('Detox · Hard Lock Mode'), findsOneWidget);
+      expect(find.textContaining('Cold-Turkey'), findsNothing);
+      expect(find.textContaining('Cold Turkey'), findsNothing);
 
       final focusScrollable = find
           .descendant(
@@ -1044,6 +824,7 @@ END:VCALENDAR''';
       await tester.tap(find.text('Start Research Session'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Minimize'), findsOneWidget);
+      expect(find.text('End & Save Elapsed'), findsOneWidget);
       await tester.tap(find.text('Minimize'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(
@@ -1055,22 +836,15 @@ END:VCALENDAR''';
       await tester.tap(find.text('Pause'));
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Scroll down to Hardened Detox Mode & verify Scheduled Cold-Turkey Lock + 5s Overlay
+      // Verify Allowlist Hard Lock + Scheduled Hard Lock + 5s Overlay
       await tester.scrollUntilVisible(
-        find.text('Detox Mode'),
+        find.text('Scheduled Hard Lock'),
         260,
         scrollable: focusScrollable,
       );
-      expect(find.text('Detox Mode'), findsOneWidget);
+      expect(find.text('Scheduled Hard Lock'), findsOneWidget);
+      expect(find.text('Allowlist-Based Hard Lock'), findsOneWidget);
 
-      await tester.scrollUntilVisible(
-        find.text('Scheduled Cold-Turkey Lock'),
-        260,
-        scrollable: focusScrollable,
-      );
-      expect(find.text('Scheduled Cold-Turkey Lock'), findsOneWidget);
-
-      // Preview 5-second Detox Overlay
       await tester.scrollUntilVisible(
         find.text('Preview Overlay'),
         -220,
@@ -1087,25 +861,21 @@ END:VCALENDAR''';
       await tester.tap(find.text('Return to My Goal'));
       await tester.pump(const Duration(milliseconds: 250));
 
-      // Settings -> Voice & Speech Settings (Device Voice + Gemini Live BYOK + granular toggles)
+      // Settings -> Voice & Speech Settings (Device Voice + On-Demand 2-Voice Kokoro, ZERO Gemini Live!)
       await tester.tap(find.text('Settings').first);
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Voice & Speech Settings'), findsOneWidget);
+      expect(find.text('Detox Hard Lock Rules'), findsOneWidget);
       expect(find.textContaining('Google OAuth Client ID'), findsNothing);
       expect(find.textContaining('AuraDay'), findsNothing);
 
       await tester.tap(find.text('Voice & Speech Settings'));
       await tester.pumpAndSettle();
-      expect(find.text('Device Voice (Default)'), findsOneWidget);
-      expect(find.text('Gemini Live Voice (BYOK)'), findsOneWidget);
-      // Select Gemini Live Voice (BYOK) -> reveals Google AI Studio BYOK instruction card & secure key field
-      await tester.tap(find.text('Gemini Live Voice (BYOK)'));
-      await tester.pumpAndSettle();
-      expect(find.byType(GeminiByokGuideCard), findsOneWidget);
-      expect(find.textContaining('aistudio.google.com'), findsOneWidget);
-      // Switch back to Device Voice (Default)
-      await tester.tap(find.text('Device Voice (Default)'));
-      await tester.pumpAndSettle();
+      expect(find.text('OS / Device Voice (Default)'), findsOneWidget);
+      expect(find.text('Studio Voice — Female (Kokoro af_heart)'), findsOneWidget);
+      expect(find.text('Studio Voice — Male (Kokoro am_michael)'), findsOneWidget);
+      expect(find.text('Download Studio Voice (~110 MB)'), findsOneWidget);
+      expect(find.textContaining('Gemini Live'), findsNothing);
 
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -1135,6 +905,8 @@ END:VCALENDAR''';
         250,
         scrollable: settingsScrollable,
       );
+      await tester.ensureVisible(find.text('About Koshira'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('About Koshira'));
       await tester.pumpAndSettle();
       expect(find.text('Daily Todo & AI Companion'), findsOneWidget);

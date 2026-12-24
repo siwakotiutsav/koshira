@@ -1,12 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
-import '../services/gemini_live_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import 'ai_assistant_screen.dart';
 
-/// Clear, concise BYOK setup card shared across AI & Voice settings.
+/// Clear, concise BYOK setup card for Gemini Productivity AI.
 class GeminiByokGuideCard extends StatelessWidget {
   const GeminiByokGuideCard({super.key});
 
@@ -29,7 +28,7 @@ class GeminiByokGuideCard extends StatelessWidget {
               Icon(Icons.key_rounded, size: 17, color: aura.primaryAccent),
               const SizedBox(width: 8),
               Text(
-                'Gemini BYOK Setup & Free Tier Guide',
+                'Gemini Productivity AI (Optional BYOK)',
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -39,9 +38,8 @@ class GeminiByokGuideCard extends StatelessWidget {
           const SizedBox(height: 8),
           const Text(
             '1. Get a free API key from Google AI Studio (aistudio.google.com).\n'
-            '2. Free Tier will NOT auto-charge without billing (returns HTTP 429 on limit). Note: Free-tier audio/text may be used by Google to improve models.\n'
-            '3. Your key is stored strictly on-device in platform secure storage (Android Keystore / Windows DPAPI).\n'
-            '4. If HTTP 429 or a network error occurs, Koshira automatically falls back to Device Voice.',
+            '2. Free Tier will NOT auto-charge without billing (returns HTTP 429 on limit).\n'
+            '3. Your key is stored strictly on-device in platform secure storage (Android Keystore / Windows DPAPI).',
             style: TextStyle(fontSize: 12, height: 1.45),
           ),
         ],
@@ -217,8 +215,11 @@ class AiPreferencesScreen extends StatelessWidget {
 }
 
 /// Settings → Voice Preferences:
-/// Option 1: Gemini Multimodal Live API (BYOK, Push-to-Talk / Active Session only)
-/// Option 2 (Default / Fallback): Highest-quality installed Device OS Natural Voice + Native OS Push-to-Talk STT.
+/// Option 1 (Default): OS / NPU Device Voice (`flutter_tts`, lightweight base installer)
+/// Option 2 (On-Demand Studio Voice): 2-Voice Kokoro (`af_heart` Female & `am_michael` Male)
+///   — Downloaded on demand with live progress & SHA-256 integrity verification,
+///   — Preloaded & warmed in a dedicated isolate on startup for instant playback,
+///   — ZERO SILENT FALLBACK: when Kokoro is selected, Koshira speaks exclusively with Kokoro.
 class VoicePreferencesScreen extends StatelessWidget {
   const VoicePreferencesScreen({super.key});
 
@@ -226,8 +227,10 @@ class VoicePreferencesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final provider = context.watch<AuraProvider>();
     final vp = provider.voicePrefs;
-    final ai = provider.aiSettings;
     final aura = context.aura;
+    final kokoroState = provider.kokoroReadiness;
+    final isDownloading = kokoroState == KokoroReadinessState.downloading;
+    final isDownloaded = provider.isKokoroDownloaded;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Voice & Speech Settings')),
@@ -246,7 +249,9 @@ class VoicePreferencesScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Device Voice is active by default with zero background memory or startup lag. Optionally enable Gemini Multimodal Live (BYOK) for push-to-talk sessions — automatically falls back to Device Voice on HTTP 429 or network errors.',
+                    'Option 1: Device OS/NPU Voice (default, lightweight installer). '
+                    'Option 2: On-Demand Studio Voice (Kokoro) — strictly 2 natural offline voices '
+                    '(af_heart Female & am_michael Male), preloaded on startup for instant zero-delay playback with NO silent fallback.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),
@@ -304,49 +309,154 @@ class VoicePreferencesScreen extends StatelessWidget {
                                   ],
                                 ),
                               ),
+                              if (type.isKokoro)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    isDownloaded
+                                        ? (kokoroState == KokoroReadinessState.ready
+                                            ? 'Ready'
+                                            : 'Installed')
+                                        : 'On-Demand',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
                       ),
                     );
                   }),
+
+                  // On-Demand Kokoro Studio Voice Pack Manager
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: KoshiraVoiceChoice.values.map((choice) {
-                      return ChoiceChip(
-                        label: Text(choice.label),
-                        selected: vp.voiceChoice == choice,
-                        onSelected: (_) => provider.updateVoicePrefs(
-                          vp.copyWith(voiceChoice: choice),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: aura.primaryAccent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: aura.glassBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              kokoroState == KokoroReadinessState.ready
+                                  ? Icons.bolt_rounded
+                                  : Icons.graphic_eq_rounded,
+                              size: 18,
+                              color: aura.primaryAccent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Studio Voice Pack (Kokoro · af_heart & am_michael)',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ],
                         ),
-                      );
-                    }).toList(),
+                        const SizedBox(height: 4),
+                        Text(
+                          provider.kokoroStatusDetail.isNotEmpty
+                              ? provider.kokoroStatusDetail
+                              : (isDownloaded
+                                  ? 'Installed & SHA-256 verified · Preloaded on app startup for instant playback (zero fallback).'
+                                  : 'Not downloaded yet (~110 MB one-time download). Keeps base Koshira installer lightweight.'),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (isDownloading) ...[
+                          const SizedBox(height: 10),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: provider.kokoroDownloadProgress > 0
+                                  ? provider.kokoroDownloadProgress
+                                  : null,
+                              minHeight: 7,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${(provider.kokoroDownloadProgress * 100).round()}% downloaded...',
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (!isDownloaded)
+                              FilledButton.icon(
+                                onPressed: isDownloading
+                                    ? null
+                                    : () => provider.downloadKokoroPack(
+                                          activateAfterDownload: true,
+                                        ),
+                                icon: const Icon(Icons.download_rounded,
+                                    size: 18),
+                                label: Text(
+                                  isDownloading
+                                      ? 'Downloading...'
+                                      : 'Download Studio Voice (~110 MB)',
+                                ),
+                              )
+                            else ...[
+                              Chip(
+                                avatar: Icon(
+                                  Icons.verified_rounded,
+                                  size: 16,
+                                  color: aura.googleBadge,
+                                ),
+                                label: Text(
+                                  kokoroState == KokoroReadinessState.ready
+                                      ? 'Preloaded & Instant Ready'
+                                      : 'Verified on Device',
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: provider.deleteKokoroPack,
+                                icon: const Icon(Icons.delete_outline_rounded,
+                                    size: 16),
+                                label: const Text('Remove Pack'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
 
-                  if (vp.voiceType.isGeminiLive) ...[
-                    const SizedBox(height: 14),
-                    const GeminiByokGuideCard(),
+                  if (!vp.voiceType.isKokoro) ...[
                     const SizedBox(height: 12),
-                    TextFormField(
-                      key: const ValueKey('voice_gemini_key'),
-                      initialValue: ai.geminiApiKey,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        labelText: 'Gemini API Key (BYOK · Secure Storage)',
-                        hintText: 'AIza...',
-                        helperText: ai.geminiApiKey.isNotEmpty
-                            ? 'Saved securely (${GeminiLiveService.maskApiKey(ai.geminiApiKey)}) · Trailing # and whitespace stripped automatically'
-                            : 'Paste your free Google AI Studio key (whitespace & trailing # cleaned automatically)',
-                      ),
-                      onChanged: (v) => provider.updateAiSettings(
-                        ai.copyWith(geminiApiKey: v),
-                      ),
+                    Text(
+                      'Device Voice Preference',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: KoshiraVoiceChoice.values.map((choice) {
+                        return ChoiceChip(
+                          label: Text(choice.label),
+                          selected: vp.voiceChoice == choice,
+                          onSelected: (_) => provider.updateVoicePrefs(
+                            vp.copyWith(voiceChoice: choice),
+                          ),
+                        );
+                      }).toList(),
                     ),
                   ],
 
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -402,19 +512,39 @@ class VoicePreferencesScreen extends StatelessWidget {
                           color: Colors.orangeAccent.withValues(alpha: 0.45),
                         ),
                       ),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(
-                            Icons.info_outline_rounded,
-                            size: 18,
-                            color: Colors.orangeAccent,
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.error_outline_rounded,
+                                size: 18,
+                                color: Colors.orangeAccent,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SelectableText(
+                                  provider.lastSpeechError!.message,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: SelectableText(
-                              provider.lastSpeechError!.message,
-                              style: const TextStyle(fontSize: 12.5),
-                            ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              FilledButton.tonal(
+                                onPressed: provider.retryLastSpeech,
+                                child: const Text('Retry Kokoro'),
+                              ),
+                              if (vp.voiceType.isKokoro)
+                                TextButton(
+                                  onPressed: provider.switchToDeviceVoiceAndRetry,
+                                  child: const Text('Switch to Device Voice'),
+                                ),
+                            ],
                           ),
                         ],
                       ),
@@ -534,7 +664,7 @@ class VoicePreferencesScreen extends StatelessWidget {
                     ),
                     title: const Text('Detox Mode Alerts'),
                     subtitle: const Text(
-                      'Speak motivational reminder when a blocked app is opened (Off by default)',
+                      'Speak motivational reminder when a locked app is opened (Off by default)',
                     ),
                   ),
                 ],
