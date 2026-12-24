@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="ic_launcher_background">#4C1D95</color>
     <color name="koshira_widget_bg">#F8F5FF</color>
     <color name="koshira_widget_surface">#FFFFFF</color>
     <color name="koshira_widget_border">#DDD6FE</color>
