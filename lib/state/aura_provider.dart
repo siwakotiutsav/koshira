@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../services/ai_assistant_service.dart';
 import '../services/calendar_sync_service.dart';
 import '../services/device_bridge.dart';
+import '../services/device_calendar_service.dart';
 import '../services/gemini_chat_service.dart';
 import '../services/google_cloud_sync_service.dart';
 import '../services/home_widget_bridge.dart';
@@ -21,9 +22,11 @@ import '../services/reminder_service.dart';
 import '../services/secure_key_storage.dart';
 import '../services/storage_service.dart';
 import '../services/update_service.dart';
+import '../services/vad_voice_session.dart';
 import '../services/weather_service.dart';
 import '../services/whisper_stt_service.dart';
 import '../theme/aura_theme.dart';
+import '../utils/vad_state_machine.dart';
 
 enum FocusPhase { focus, shortBreak, longBreak }
 
@@ -70,11 +73,15 @@ class AuraProvider extends ChangeNotifier {
   OAuthIntegrationState _oauth = const OAuthIntegrationState();
 
   bool _isSyncingCalendar = false;
-  String _syncStatusMessage = 'Ready · Paste private .ics URL or connect Calendar';
+  String _syncStatusMessage = 'Ready · Sync phone calendars or paste private .ics URL';
   bool _isLoadingWeather = false;
   IcsFeedConfig _icsFeedConfig = const IcsFeedConfig();
+  DeviceCalendarSyncConfig _deviceCalendarConfig =
+      const DeviceCalendarSyncConfig();
   Timer? _icsRefreshTimer;
   VoiceCalibrationProfile _voiceCalibration = const VoiceCalibrationProfile();
+  KoshiraVadVoiceSession? _activeVadSession;
+  VadPhase _vadPhase = VadPhase.idle;
 
   // User Profile & Multi-Device Google Drive Cloud Sync
   UserProfile _userProfile = const UserProfile();
@@ -159,7 +166,20 @@ class AuraProvider extends ChangeNotifier {
   String get syncStatusMessage => _syncStatusMessage;
   bool get isLoadingWeather => _isLoadingWeather;
   IcsFeedConfig get icsFeedConfig => _icsFeedConfig;
+  DeviceCalendarSyncConfig get deviceCalendarConfig => _deviceCalendarConfig;
+  DateTime? get lastCalendarSyncAt {
+    final candidates = <DateTime>[
+      if (_deviceCalendarConfig.lastSyncedAt != null)
+        _deviceCalendarConfig.lastSyncedAt!,
+      if (_icsFeedConfig.lastFetchedAt != null) _icsFeedConfig.lastFetchedAt!,
+      if (_oauth.lastSyncedAt != null) _oauth.lastSyncedAt!,
+    ];
+    if (candidates.isEmpty) return null;
+    candidates.sort();
+    return candidates.last;
+  }
   VoiceCalibrationProfile get voiceCalibration => _voiceCalibration;
+  VadPhase get vadPhase => _vadPhase;
   WhisperReadinessState get whisperReadiness => whisperService.readiness;
   double get whisperDownloadProgress => whisperService.downloadProgress;
   String get whisperStatusDetail => whisperService.statusDetail;
@@ -391,6 +411,7 @@ class AuraProvider extends ChangeNotifier {
       focusRunning: _isFocusRunning,
       detox: _detoxMode,
       isHardLocked: isDetoxHardLocked,
+      lastCalendarSyncAt: lastCalendarSyncAt,
     );
   }
 
@@ -458,6 +479,10 @@ class AuraProvider extends ChangeNotifier {
 
     if (fetchLiveWeather) {
       unawaited(refreshWeather());
+      if (_deviceCalendarConfig.enabled &&
+          _deviceCalendarConfig.selectedCalendarIds.isNotEmpty) {
+        unawaited(syncDeviceCalendarsNow());
+      }
       if (_icsFeedConfig.hasAnyFeed) {
         unawaited(syncIcsFeedsNow());
       }
@@ -484,10 +509,26 @@ class AuraProvider extends ChangeNotifier {
   void _startIcsPeriodicRefresh() {
     _icsRefreshTimer?.cancel();
     _icsRefreshTimer = Timer.periodic(const Duration(minutes: 15), (_) {
-      if (_icsFeedConfig.hasAnyFeed && !_isAppBackgrounded) {
+      if (_isAppBackgrounded) return;
+      if (_deviceCalendarConfig.enabled &&
+          _deviceCalendarConfig.selectedCalendarIds.isNotEmpty) {
+        unawaited(syncDeviceCalendarsNow());
+      }
+      if (_icsFeedConfig.hasAnyFeed) {
         unawaited(syncIcsFeedsNow());
       }
     });
+  }
+
+  Future<void> setVoiceSensitivity(double sensitivity) async {
+    final clamped = sensitivity.clamp(0.0, 1.0);
+    final threshold = AutoVadController.thresholdFromSensitivity(clamped);
+    _voiceCalibration = _voiceCalibration.copyWith(
+      sensitivity: clamped,
+      minTriggerRms: threshold,
+    );
+    notifyListeners();
+    await _storage.saveVoiceCalibration(_voiceCalibration.toJson());
   }
 
   Future<bool> downloadWhisperModel() async {
@@ -733,6 +774,11 @@ class AuraProvider extends ChangeNotifier {
     final savedIcs = await _storage.loadIcsFeedConfig();
     if (savedIcs != null) {
       _icsFeedConfig = IcsFeedConfig.fromJson(savedIcs);
+    }
+
+    final savedDevCal = await _storage.loadDeviceCalendarConfig();
+    if (savedDevCal != null) {
+      _deviceCalendarConfig = DeviceCalendarSyncConfig.fromJson(savedDevCal);
     }
 
     final savedCal = await _storage.loadVoiceCalibration();
@@ -1226,6 +1272,116 @@ class AuraProvider extends ChangeNotifier {
     await _persistTodos();
   }
 
+  /// Zero-login native OS Device Calendar permission + discovery (Android
+  /// `CalendarContract`: automatically lists Google, Outlook, Exchange, and
+  /// local calendars synced on the phone with zero OAuth setup).
+  Future<bool> requestAndDiscoverDeviceCalendars() async {
+    if (!DeviceCalendarService.isSupportedPlatform) {
+      _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+        lastStatus: 'Native Device Calendar sync is available on Android (use .ics on desktop)',
+      );
+      notifyListeners();
+      return false;
+    }
+    final granted = await DeviceCalendarService.requestPermission();
+    if (!granted) {
+      _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+        enabled: false,
+        lastStatus: 'Calendar permission denied — grant permission in App Settings to sync phone calendars.',
+      );
+      notifyListeners();
+      await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
+      return false;
+    }
+
+    final discovered = await DeviceCalendarService.listCalendars();
+    final existingSel = _deviceCalendarConfig.selectedCalendarIds.toSet();
+    final selectedIds = existingSel.isNotEmpty
+        ? discovered
+            .where((c) => existingSel.contains(c.id))
+            .map((c) => c.id)
+            .toList()
+        : discovered.map((c) => c.id).toList();
+
+    _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+      enabled: true,
+      discoveredCalendars: discovered,
+      selectedCalendarIds: selectedIds,
+      lastStatus: discovered.isEmpty
+          ? 'Permission granted, but no visible calendars found on device.'
+          : 'Found ${discovered.length} phone calendar(s) · ${selectedIds.length} selected',
+    );
+    notifyListeners();
+    await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
+    if (selectedIds.isNotEmpty) {
+      await syncDeviceCalendarsNow();
+    }
+    return true;
+  }
+
+  Future<void> toggleDeviceCalendarSelection(
+    String calendarId,
+    bool selected,
+  ) async {
+    final next = List<String>.from(_deviceCalendarConfig.selectedCalendarIds);
+    if (selected && !next.contains(calendarId)) {
+      next.add(calendarId);
+    } else if (!selected) {
+      next.remove(calendarId);
+    }
+    _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+      selectedCalendarIds: next,
+      enabled: next.isNotEmpty,
+    );
+    notifyListeners();
+    await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
+    await syncDeviceCalendarsNow();
+  }
+
+  /// Fetches events from the user's toggled OS calendars and merges them
+  /// cleanly alongside Koshira-owned events and read-only `.ics` feed events.
+  Future<int> syncDeviceCalendarsNow() async {
+    if (!DeviceCalendarService.isSupportedPlatform ||
+        !_deviceCalendarConfig.enabled) {
+      return 0;
+    }
+    final hasPerm = await DeviceCalendarService.hasPermission();
+    if (!hasPerm) {
+      _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+        lastStatus: 'Calendar permission required — tap Connect Phone Calendars.',
+      );
+      notifyListeners();
+      return 0;
+    }
+
+    _isSyncingCalendar = true;
+    notifyListeners();
+    try {
+      final fetched = await DeviceCalendarService.fetchEvents(
+        calendarIds: _deviceCalendarConfig.selectedCalendarIds,
+      );
+      _events = DeviceCalendarService.mergeWithExisting(
+        existing: _events,
+        incomingDeviceEvents: fetched,
+      );
+      final now = DateTime.now();
+      _deviceCalendarConfig = _deviceCalendarConfig.copyWith(
+        lastSyncedAt: now,
+        cachedEventCount: fetched.length,
+        lastStatus:
+            'Synced ${fetched.length} phone calendar event(s) at ${DateFormat('h:mm a').format(now)}',
+      );
+      _syncStatusMessage = _deviceCalendarConfig.lastStatus;
+      await _persistEvents();
+      await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
+      unawaited(syncHomeWidgets());
+      return fetched.length;
+    } finally {
+      _isSyncingCalendar = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> updateIcsFeeds({
     String? googleIcsUrl,
     String? outlookIcsUrl,
@@ -1288,10 +1444,11 @@ class AuraProvider extends ChangeNotifier {
         }
       }
 
-      // Preserve ALL Koshira-owned local events & non-URL events; replace only
-      // cached read-only URL feed events cleanly without duplicates.
+      // Preserve ALL Koshira-owned local events & Device Calendar events;
+      // replace only cached read-only URL `.ics` feed events cleanly without duplicates.
       final preserved = _events
-          .where((e) => !e.isReadOnly || (e.feedUrl ?? '').isEmpty)
+          .where((e) =>
+              e.isDeviceCalendar || !e.isReadOnly || (e.feedUrl ?? '').isEmpty)
           .toList();
       final byId = <String, CalendarEvent>{
         for (final e in preserved) e.id: e,
@@ -1323,6 +1480,11 @@ class AuraProvider extends ChangeNotifier {
     _isSyncingCalendar = true;
     notifyListeners();
     try {
+      int deviceCount = 0;
+      if (_deviceCalendarConfig.enabled &&
+          _deviceCalendarConfig.selectedCalendarIds.isNotEmpty) {
+        deviceCount = await syncDeviceCalendarsNow();
+      }
       int icsCount = 0;
       if (_icsFeedConfig.hasAnyFeed) {
         icsCount = await syncIcsFeedsNow();
@@ -1331,7 +1493,9 @@ class AuraProvider extends ChangeNotifier {
         final result = await CalendarSyncService.syncAll(_oauth);
         final kept = _events
             .where((e) =>
-                e.source == TaskSource.local || (e.feedUrl ?? '').isNotEmpty)
+                e.source == TaskSource.local ||
+                e.isDeviceCalendar ||
+                (e.feedUrl ?? '').isNotEmpty)
             .toList();
         final byId = <String, CalendarEvent>{
           for (final e in kept) e.id: e,
@@ -1357,9 +1521,9 @@ class AuraProvider extends ChangeNotifier {
         await _persistEvents();
         await _persistTodos();
         await _storage.saveOAuth(_oauth.toJson());
-      } else if (!_icsFeedConfig.hasAnyFeed) {
+      } else if (!_icsFeedConfig.hasAnyFeed && deviceCount == 0) {
         _syncStatusMessage =
-            'Paste a private Google or Outlook .ics URL in Settings → Calendar Sync (zero login).';
+            'Connect Phone Calendars or paste a private .ics URL in Settings → Calendar Sync (zero login).';
       }
       unawaited(syncHomeWidgets());
     } finally {
@@ -1801,7 +1965,10 @@ class AuraProvider extends ChangeNotifier {
     return granted;
   }
 
-  /// Active Push-to-Talk via native OS Speech Recognition (zero always-on mic).
+  /// Captures a spoken command using Koshira's SpanishLingo-derived offline
+  /// VAD + 1.2s silence auto-stop + Whisper `tiny.en` `int8` pipeline when
+  /// available, falling back cleanly to OS speech capture on desktop/when
+  /// Offline Whisper is not yet downloaded.
   Future<String?> captureVoiceCommand({bool requireWakePhrase = false}) async {
     if (_isListeningVoice) return null;
     if (!_permissions.microphoneEnabled ||
@@ -1809,7 +1976,7 @@ class AuraProvider extends ChangeNotifier {
       final ok = await requestVoiceAndSpeechPermissions();
       if (!ok) {
         _voiceStatusMessage =
-            'Microphone permission denied. Grant access in Settings to use Push-to-Talk.';
+            'Microphone permission denied. Grant access in Settings to use voice commands.';
         notifyListeners();
         return null;
       }
@@ -1818,15 +1985,51 @@ class AuraProvider extends ChangeNotifier {
     await voiceService.stop();
     _isListeningVoice = true;
     _voicePipelineStage = VoicePipelineStage.listening;
-    _voiceStatusMessage = 'Listening via OS Speech Recognition... speak now';
+    _vadPhase = VadPhase.armed;
     notifyListeners();
 
     try {
-      final transcript = await DeviceBridge.listenOnce(
-        prompt: 'Speak a Koshira productivity command...',
-      );
+      String? transcript;
+      final micSource = NativeMicPcmAudioSource();
+      if (micSource.isSupported && whisperService.isDownloaded) {
+        _voiceStatusMessage =
+            'Listening (Offline Whisper + VAD · auto-stops after 1.2s silence)...';
+        notifyListeners();
+        final session = KoshiraVadVoiceSession(
+          whisper: whisperService,
+          audioSource: micSource,
+        );
+        _activeVadSession = session;
+        final res = await session.captureAndTranscribe(
+          calibration: _voiceCalibration,
+          silenceAutoStopMs: 1200,
+          onProgress: (phase, level) {
+            _vadPhase = phase;
+            _micActivityLevel = level;
+            if (phase == VadPhase.speaking) {
+              _voiceStatusMessage = 'Speaking... (auto-stops after 1.2s silence)';
+            } else if (phase == VadPhase.finalizing) {
+              _voiceStatusMessage = 'Decoding offline with Whisper...';
+            }
+            notifyListeners();
+          },
+        );
+        _activeVadSession = null;
+        if (res.hasTranscript) {
+          transcript = res.transcript;
+        }
+      }
+
       if (transcript == null || transcript.trim().isEmpty) {
-        _voiceStatusMessage = 'No speech detected. Try Push-to-Talk again.';
+        _voiceStatusMessage = 'Listening via OS Speech Recognition... speak now';
+        notifyListeners();
+        transcript = await DeviceBridge.listenOnce(
+          prompt: 'Speak a Koshira productivity command...',
+        );
+      }
+
+      if (transcript == null || transcript.trim().isEmpty) {
+        _voiceStatusMessage = 'No speech detected. Try again.';
         return null;
       }
       _voiceStatusMessage = 'Heard: "${transcript.trim()}"';
@@ -1834,16 +2037,21 @@ class AuraProvider extends ChangeNotifier {
       await sendAssistantMessage(transcript.trim(), speakReply: true);
       return transcript.trim();
     } finally {
+      _activeVadSession = null;
       _isListeningVoice = false;
       _micActivityLevel = 0.0;
+      _vadPhase = VadPhase.idle;
       _voicePipelineStage = VoicePipelineStage.idle;
       notifyListeners();
     }
   }
 
   Future<void> stopActiveVoiceCapture() async {
+    await _activeVadSession?.cancel();
+    _activeVadSession = null;
     _isListeningVoice = false;
     _micActivityLevel = 0.0;
+    _vadPhase = VadPhase.idle;
     _voicePipelineStage = VoicePipelineStage.idle;
     notifyListeners();
   }
@@ -4707,6 +4915,7 @@ class AuraProvider extends ChangeNotifier {
     snapshot['voicePrefs'] = _voicePrefs.toJson();
     snapshot['quietHours'] = _quietHours.toJson();
     snapshot['icsFeedConfig'] = _icsFeedConfig.toJson();
+    snapshot['deviceCalendarConfig'] = _deviceCalendarConfig.toJson();
     snapshot['voiceCalibration'] = _voiceCalibration.toJson();
     return const JsonEncoder.withIndent('  ').convert(snapshot);
   }
@@ -4768,6 +4977,12 @@ class AuraProvider extends ChangeNotifier {
           decoded['icsFeedConfig'] as Map<String, dynamic>,
         );
         await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
+      }
+      if (decoded['deviceCalendarConfig'] is Map<String, dynamic>) {
+        _deviceCalendarConfig = DeviceCalendarSyncConfig.fromJson(
+          decoded['deviceCalendarConfig'] as Map<String, dynamic>,
+        );
+        await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
       }
       if (decoded['voiceCalibration'] is Map<String, dynamic>) {
         _voiceCalibration = VoiceCalibrationProfile.fromJson(

@@ -59,6 +59,15 @@ class WhisperSttService {
       false;
   Future<void> deleteModel() async {}
   Future<bool> preload() async => false;
+  Future<WhisperTranscriptResult> transcribeFloat32(
+    Float32List samples, {
+    int sampleRate = 16000,
+    double micGain = 1.0,
+  }) async =>
+      const WhisperTranscriptResult(
+        success: false,
+        error: 'Offline Whisper requires a native platform.',
+      );
   Future<WhisperTranscriptResult> transcribePcm16(
     Int16List pcm16, {
     int sampleRate = 16000,

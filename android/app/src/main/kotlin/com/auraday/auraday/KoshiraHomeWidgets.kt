@@ -19,6 +19,7 @@ object KoshiraWidgetSync {
     const val PREFS_NAME = "koshira_widget_state"
     const val KEY_TODO_JSON = "todo_json"
     const val KEY_CALENDAR_JSON = "calendar_json"
+    const val KEY_CALENDAR_SYNCED = "calendar_last_synced"
     const val KEY_FOCUS_JSON = "focus_json"
     const val KEY_DETOX_JSON = "detox_json"
     const val KEY_PENDING_ACTIONS = "pending_actions"
@@ -34,6 +35,7 @@ object KoshiraWidgetSync {
         val edit = prefs.edit()
         (payload["todosJson"] as? String)?.let { edit.putString(KEY_TODO_JSON, it) }
         (payload["calendarJson"] as? String)?.let { edit.putString(KEY_CALENDAR_JSON, it) }
+        (payload["calendarLastSynced"] as? String)?.let { edit.putString(KEY_CALENDAR_SYNCED, it) }
         (payload["focusJson"] as? String)?.let { edit.putString(KEY_FOCUS_JSON, it) }
         (payload["detoxJson"] as? String)?.let { edit.putString(KEY_DETOX_JSON, it) }
         edit.apply()
@@ -157,6 +159,12 @@ class KoshiraTodoWidgetProvider : AppWidgetProvider() {
             )
 
             val prefs = context.getSharedPreferences(KoshiraWidgetSync.PREFS_NAME, Context.MODE_PRIVATE)
+            val syncedText = prefs.getString(
+                KoshiraWidgetSync.KEY_CALENDAR_SYNCED,
+                "Device + .ics · Local"
+            ) ?: "Device + .ics · Local"
+            views.setTextViewText(R.id.widget_calendar_subtitle, syncedText)
+
             val arr = try {
                 JSONArray(prefs.getString(KoshiraWidgetSync.KEY_TODO_JSON, "[]"))
             } catch (_: Exception) {
@@ -223,6 +231,12 @@ class KoshiraCalendarWidgetProvider : AppWidgetProvider() {
             )
 
             val prefs = context.getSharedPreferences(KoshiraWidgetSync.PREFS_NAME, Context.MODE_PRIVATE)
+            val syncedText = prefs.getString(
+                KoshiraWidgetSync.KEY_CALENDAR_SYNCED,
+                "Device + .ics · Local"
+            ) ?: "Device + .ics · Local"
+            views.setTextViewText(R.id.widget_calendar_subtitle, syncedText)
+
             val arr = try {
                 JSONArray(prefs.getString(KoshiraWidgetSync.KEY_CALENDAR_JSON, "[]"))
             } catch (_: Exception) {

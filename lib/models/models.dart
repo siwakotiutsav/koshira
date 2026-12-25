@@ -329,6 +329,8 @@ class CalendarEvent {
   final TaskSource source;
   final bool isCompleted;
   final bool isReadOnly;
+  final bool isDeviceCalendar;
+  final String calendarName;
   final String? feedUrl;
 
   const CalendarEvent({
@@ -342,10 +344,13 @@ class CalendarEvent {
     required this.source,
     this.isCompleted = false,
     this.isReadOnly = false,
+    this.isDeviceCalendar = false,
+    this.calendarName = '',
     this.feedUrl,
   });
 
-  bool get isKoshiraOwned => source == TaskSource.local && !isReadOnly;
+  bool get isKoshiraOwned =>
+      source == TaskSource.local && !isReadOnly && !isDeviceCalendar;
 
   CalendarEvent copyWith({
     String? id,
@@ -358,6 +363,8 @@ class CalendarEvent {
     TaskSource? source,
     bool? isCompleted,
     bool? isReadOnly,
+    bool? isDeviceCalendar,
+    String? calendarName,
     String? feedUrl,
   }) {
     return CalendarEvent(
@@ -371,6 +378,8 @@ class CalendarEvent {
       source: source ?? this.source,
       isCompleted: isCompleted ?? this.isCompleted,
       isReadOnly: isReadOnly ?? this.isReadOnly,
+      isDeviceCalendar: isDeviceCalendar ?? this.isDeviceCalendar,
+      calendarName: calendarName ?? this.calendarName,
       feedUrl: feedUrl ?? this.feedUrl,
     );
   }
@@ -386,6 +395,8 @@ class CalendarEvent {
         'source': source.name,
         'isCompleted': isCompleted,
         'isReadOnly': isReadOnly,
+        'isDeviceCalendar': isDeviceCalendar,
+        'calendarName': calendarName,
         'feedUrl': feedUrl,
       };
 
@@ -403,6 +414,8 @@ class CalendarEvent {
         ),
         isCompleted: json['isCompleted'] as bool? ?? false,
         isReadOnly: json['isReadOnly'] as bool? ?? false,
+        isDeviceCalendar: json['isDeviceCalendar'] as bool? ?? false,
+        calendarName: json['calendarName'] as String? ?? '',
         feedUrl: json['feedUrl'] as String?,
       );
 }

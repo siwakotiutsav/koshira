@@ -178,6 +178,16 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '5.2.0',
+      date: '2026-12-25',
+      highlights: [
+        'Added Android 13/14/15+ "Restricted Settings" Guided Helper for Overlay (Display over other apps), Accessibility (Hard Lock Detox), and Device Admin (anti-uninstall): detects denied/restricted permissions automatically on resume, explains App Info → (⋮) → Allow restricted settings, offers one-tap "Open App Info", and updates status live without restarting the app.',
+        'Added Zero-Login Native Device Calendar Sync on Android (CalendarContract): grant calendar permission once in Settings → Calendar Sync to automatically list and toggle Google, Outlook, Exchange, and local phone calendars right alongside Private .ics URLs and Koshira-owned events.',
+        'Upgraded "Hey Koshira" voice capture with the SpanishLingo offline audio pipeline: adaptive Voice Activity Detection (VAD) + 1.2s silence auto-stop feeding trimmed 16 kHz audio directly into local Whisper (tiny.en int8) on a background isolate, paired with 5-prompt voice calibration and a Mic & Wake Sensitivity slider.',
+        'Aligned all Morning Briefing docs and notification fallback text strictly to Weather + Tasks only, and added a live "Synced h:mm a" freshness timestamp on the Today\'s Agenda Android home-screen widget.',
+      ],
+    ),
+    ChangelogEntry(
       version: '5.1.0',
       date: '2026-12-24',
       highlights: [

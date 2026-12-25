@@ -29,6 +29,7 @@ class StorageService {
   static const _kUpdatePrefs = 'auraday_update_prefs_v2';
   static const _kIcsFeedConfig = 'koshira_ics_feed_config_v5';
   static const _kVoiceCalibration = 'koshira_voice_calibration_v5';
+  static const _kDeviceCalendarConfig = 'koshira_device_calendar_v52';
 
   SharedPreferences? _prefs;
 
@@ -202,4 +203,9 @@ class StorageService {
       saveJson(_kVoiceCalibration, data);
   Future<Map<String, dynamic>?> loadVoiceCalibration() async =>
       (await loadJson(_kVoiceCalibration)) as Map<String, dynamic>?;
+
+  Future<void> saveDeviceCalendarConfig(Map<String, dynamic> data) =>
+      saveJson(_kDeviceCalendarConfig, data);
+  Future<Map<String, dynamic>?> loadDeviceCalendarConfig() async =>
+      (await loadJson(_kDeviceCalendarConfig)) as Map<String, dynamic>?;
 }

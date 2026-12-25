@@ -690,11 +690,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                             vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: evt.isReadOnly
-                                                ? Colors.blueGrey
+                                            color: evt.isDeviceCalendar
+                                                ? Colors.teal
                                                     .withValues(alpha: 0.16)
-                                                : aura.primaryAccent
-                                                    .withValues(alpha: 0.14),
+                                                : (evt.isReadOnly
+                                                    ? Colors.blueGrey
+                                                        .withValues(alpha: 0.16)
+                                                    : aura.primaryAccent
+                                                        .withValues(
+                                                            alpha: 0.14)),
                                             borderRadius:
                                                 BorderRadius.circular(8),
                                           ),
@@ -702,25 +706,36 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
                                               Icon(
-                                                evt.isReadOnly
-                                                    ? Icons.lock_outline_rounded
-                                                    : Icons.edit_outlined,
+                                                evt.isDeviceCalendar
+                                                    ? Icons.phone_android_rounded
+                                                    : (evt.isReadOnly
+                                                        ? Icons
+                                                            .lock_outline_rounded
+                                                        : Icons.edit_outlined),
                                                 size: 11,
-                                                color: evt.isReadOnly
-                                                    ? Colors.blueGrey
-                                                    : aura.primaryAccent,
+                                                color: evt.isDeviceCalendar
+                                                    ? Colors.teal
+                                                    : (evt.isReadOnly
+                                                        ? Colors.blueGrey
+                                                        : aura.primaryAccent),
                                               ),
                                               const SizedBox(width: 3),
                                               Text(
-                                                evt.isReadOnly
-                                                    ? 'Read-Only .ics'
-                                                    : 'Koshira Event',
+                                                evt.isDeviceCalendar
+                                                    ? (evt.calendarName.isNotEmpty
+                                                        ? 'Device · ${evt.calendarName}'
+                                                        : 'Device Calendar')
+                                                    : (evt.isReadOnly
+                                                        ? 'Read-Only .ics'
+                                                        : 'Koshira Event'),
                                                 style: TextStyle(
                                                   fontSize: 10,
                                                   fontWeight: FontWeight.w700,
-                                                  color: evt.isReadOnly
-                                                      ? Colors.blueGrey
-                                                      : aura.primaryAccent,
+                                                  color: evt.isDeviceCalendar
+                                                      ? Colors.teal
+                                                      : (evt.isReadOnly
+                                                          ? Colors.blueGrey
+                                                          : aura.primaryAccent),
                                                 ),
                                               ),
                                             ],

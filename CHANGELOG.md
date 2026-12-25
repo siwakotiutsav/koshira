@@ -2,6 +2,21 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [5.2.0] - 2026-12-25
+### Android Restricted Settings Guided Helper, Zero-Login Native Device Calendar Sync, SpanishLingo VAD + 1.2s Auto-Stop Whisper Pipeline & Widget Freshness
+- **Android 13/14/15+ "Restricted Settings" Guided Helper (Overlay, Accessibility & Device Admin):**
+  - Automatically detects denied/restricted states on `onResume()` / `AppLifecycleState.resumed` whenever returning from Android Settings for **Display over other apps**, **Accessibility (Hard Lock Detox)**, or **Device Admin (anti-uninstall)**.
+  - Displays a clean 2-step dialog guiding the user through **App Info → (⋮) → Allow restricted settings** (confirm with PIN/fingerprint) with a one-tap **Open App Info** button (`ACTION_APPLICATION_DETAILS_SETTINGS`) and live permission refresh without restarting Koshira.
+- **Zero-Login Native Device Calendar Sync (Android `CalendarContract` alongside `.ics`):**
+  - Grant calendar permission once in **Settings → Calendar Sync** to automatically discover and toggle all calendars already synced on your Android phone (Google, Outlook, Exchange, local) with zero fragile OAuth setup.
+  - Coexists seamlessly with **Private `.ics` URL import** (cross-platform desktop + read-only feeds) and clearly labels **Device Calendar**, **Read-Only `.ics`**, and editable **Koshira Event** items.
+- **SpanishLingo Offline Audio Pipeline for `"Hey Koshira"` (VAD + 1.2s Silence Auto-Stop):**
+  - Added pure-Dart adaptive **Voice Activity Detection (`AutoVadController`)** + **1.2s silence auto-stop** with 320 ms pre-roll buffer feeding trimmed 16 kHz PCM audio directly into local **Whisper (`tiny.en` `int8`)** on a background `Isolate` — never hangs open or needs a manual stop tap.
+  - Added a **Mic & Wake Sensitivity Slider** right next to the 5-prompt `"Hey Koshira"` voice calibration wizard (which auto-tunes sensitivity from ambient noise floor & speech peaks) plus a one-tap **Test VAD (1.2s Auto-Stop)** trigger.
+- **Docs Alignment & Widget Freshness:**
+  - Removed all leftover *"focus suggestions"* strings from Morning Briefing docs and notification fallbacks so everything consistently reflects **Weather + Tasks only**.
+  - Added a subtle live `Synced h:mm a` freshness timestamp on the **Today's Agenda** Android home-screen widget.
+
 ## [5.1.0] - 2026-12-24
 ### Restored 5-Tab Shell, Zero-Login `.ics` Calendar Sync, Clean Wizards, Weather+Tasks Morning Briefing, Offline Whisper & "Hey Koshira" Calibration, Monotonic TTS Stop Fix, Widgets & NPU Kokoro
 - **Clean 5-Tab Navigation Shell Restored:** Strictly 5 focused top-level tabs — **Home**, **Tasks**, **Calendar**, **Focus**, and **Settings**.

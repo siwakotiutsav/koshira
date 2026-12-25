@@ -176,7 +176,7 @@ class ReminderService {
               allTodos: todos,
               now: base,
             )
-          : 'Weather, meetings, tasks, habits & focus suggestions for today';
+          : 'Live weather and today\'s to-do list';
       updated.add(
         ReminderItem(
           id: _uuid.v4(),

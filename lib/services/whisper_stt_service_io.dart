@@ -572,15 +572,19 @@ class WhisperSttService {
     return false;
   }
 
-  Future<WhisperTranscriptResult> transcribePcm16(
-    Int16List pcm16, {
+  Future<WhisperTranscriptResult> transcribeFloat32(
+    Float32List rawSamples, {
     int sampleRate = 16000,
     double micGain = 1.0,
   }) async {
-    final samples = Float32List(pcm16.length);
-    for (int i = 0; i < pcm16.length; i++) {
-      samples[i] = ((pcm16[i] / 32768.0) * micGain).clamp(-1.0, 1.0);
-    }
+    final samples = micGain == 1.0
+        ? rawSamples
+        : Float32List.fromList(
+            List<double>.generate(
+              rawSamples.length,
+              (i) => (rawSamples[i] * micGain).clamp(-1.0, 1.0),
+            ),
+          );
     final override = testTranscribeOverride;
     if (override != null) {
       return override(samples);
@@ -610,6 +614,18 @@ class WhisperSttService {
       success: false,
       error: (resp['error'] ?? 'Whisper transcription failed').toString(),
     );
+  }
+
+  Future<WhisperTranscriptResult> transcribePcm16(
+    Int16List pcm16, {
+    int sampleRate = 16000,
+    double micGain = 1.0,
+  }) async {
+    final samples = Float32List(pcm16.length);
+    for (int i = 0; i < pcm16.length; i++) {
+      samples[i] = ((pcm16[i] / 32768.0) * micGain).clamp(-1.0, 1.0);
+    }
+    return transcribeFloat32(samples, sampleRate: sampleRate, micGain: 1.0);
   }
 
   Future<WhisperTranscriptResult> transcribeWavFile(String wavPath) async {

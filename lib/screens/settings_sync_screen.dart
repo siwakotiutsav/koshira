@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../config/app_config.dart';
 import '../models/models.dart';
+import '../services/device_calendar_service.dart';
 import '../services/os_overlay_bridge.dart';
 import '../services/update_service.dart';
 import '../state/aura_provider.dart';
@@ -342,12 +343,126 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
 
           const SizedBox(height: 20),
 
-          // Zero-Login Private .ics Calendar Sync (Recommended)
+          // Zero-Login Native Device Calendar Sync (Android CalendarContract)
           Text(
-            'Calendar Sync (Zero-Login Private .ics)',
+            'Calendar Sync (Zero-Login Device & .ics)',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.phone_android_rounded,
+                          color: aura.googleBadge),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Device Calendar Sync · Zero Login',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      Chip(
+                        label: Text(
+                          DeviceCalendarService.isSupportedPlatform
+                              ? '${provider.deviceCalendarConfig.cachedEventCount} synced'
+                              : 'Android Native',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    DeviceCalendarService.isSupportedPlatform
+                        ? 'Grant calendar permission once to display Google, Outlook, Exchange, and local calendars already synced on your phone — zero fragile OAuth required.'
+                        : 'Native phone calendar sync runs automatically on Android (Google, Outlook, Exchange, local). On desktop, paste your private .ics URLs right below.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (DeviceCalendarService.isSupportedPlatform) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          key: const ValueKey('connect_device_calendars_btn'),
+                          onPressed: provider.isSyncingCalendar
+                              ? null
+                              : () async {
+                                  await provider
+                                      .requestAndDiscoverDeviceCalendars();
+                                },
+                          icon: const Icon(Icons.event_available_rounded,
+                              size: 18),
+                          label: Text(
+                            provider.deviceCalendarConfig.discoveredCalendars
+                                    .isEmpty
+                                ? 'Connect Phone Calendars'
+                                : 'Refresh Calendar List',
+                          ),
+                        ),
+                        if (provider.deviceCalendarConfig.enabled)
+                          OutlinedButton.icon(
+                            onPressed: provider.isSyncingCalendar
+                                ? null
+                                : () => provider.syncDeviceCalendarsNow(),
+                            icon: const Icon(Icons.sync_rounded, size: 18),
+                            label: const Text('Sync Now'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      provider.deviceCalendarConfig.lastStatus,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (provider.deviceCalendarConfig.discoveredCalendars
+                        .isNotEmpty) ...[
+                      const Divider(height: 18),
+                      Text(
+                        'Select Phone Calendars to Display',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      ...provider.deviceCalendarConfig.discoveredCalendars.map(
+                        (cal) {
+                          final checked = provider
+                              .deviceCalendarConfig.selectedCalendarIds
+                              .contains(cal.id);
+                          return CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: checked,
+                            secondary: CircleAvatar(
+                              radius: 7,
+                              backgroundColor: Color(cal.color | 0xFF000000),
+                            ),
+                            title: Text(cal.name),
+                            subtitle: Text(
+                              '${cal.providerLabel}${cal.accountName.isNotEmpty ? ' · ${cal.accountName}' : ''}',
+                            ),
+                            onChanged: (v) =>
+                                provider.toggleDeviceCalendarSelection(
+                              cal.id,
+                              v == true,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Zero-Login Private .ics Calendar Sync (Desktop & Read-Only Feeds)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),

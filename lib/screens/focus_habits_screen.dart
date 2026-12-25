@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../services/os_overlay_bridge.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import '../widgets/restricted_settings_helper.dart';
 import '../widgets/shared_widgets.dart';
 import 'research_detox_screens.dart';
 
@@ -19,8 +20,11 @@ class FocusHabitsScreen extends StatefulWidget {
   State<FocusHabitsScreen> createState() => _FocusHabitsScreenState();
 }
 
-class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
+class _FocusHabitsScreenState extends State<FocusHabitsScreen>
+    with WidgetsBindingObserver {
   final _milestoneCtrl = TextEditingController();
+  final RestrictedSettingsPermissionTracker _permTracker =
+      RestrictedSettingsPermissionTracker();
   bool _hasOverlayPermission = true;
   bool _hasDetoxAccess = true;
   bool _isDeviceAdminActive = false;
@@ -33,8 +37,16 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     OsOverlayBridge.setOnPermissionsChanged(_handleNativePermissionsChanged);
     _refreshNativePermissions();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid) {
+      _refreshNativePermissions(checkPendingRestricted: true);
+    }
   }
 
   void _handleNativePermissionsChanged(NativeOverlayPermissions perms) {
@@ -44,23 +56,67 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
       _hasDetoxAccess = perms.detoxAccessGranted;
       _isDeviceAdminActive = perms.deviceAdminActive;
     });
+    final blocked = _permTracker.handleResumePermissions(perms);
+    if (blocked != null && mounted) {
+      _presentRestrictedHelper(blocked);
+    }
   }
 
-  Future<void> _refreshNativePermissions() async {
+  Future<void> _refreshNativePermissions({
+    bool checkPendingRestricted = false,
+  }) async {
     if (!_isAndroid) return;
     final overlay = await OsOverlayBridge.hasOverlayPermission();
     final detox = await OsOverlayBridge.hasDetoxAccessPermission();
     final admin = await OsOverlayBridge.isDeviceAdminActive();
     if (!mounted) return;
+    final perms = NativeOverlayPermissions(
+      overlayGranted: overlay,
+      detoxAccessGranted: detox,
+      deviceAdminActive: admin,
+    );
     setState(() {
       _hasOverlayPermission = overlay;
       _hasDetoxAccess = detox;
       _isDeviceAdminActive = admin;
     });
+    if (checkPendingRestricted) {
+      final blocked = _permTracker.handleResumePermissions(perms);
+      if (blocked != null && mounted) {
+        _presentRestrictedHelper(blocked);
+      }
+    }
+  }
+
+  Future<void> _requestAndroidPermission(
+    AndroidRestrictedPermission perm,
+  ) async {
+    _permTracker.markPermissionRequested(perm);
+    switch (perm) {
+      case AndroidRestrictedPermission.overlay:
+        await OsOverlayBridge.requestOverlayPermission();
+      case AndroidRestrictedPermission.accessibility:
+        await OsOverlayBridge.requestAccessibilityPermission();
+      case AndroidRestrictedPermission.deviceAdmin:
+        await OsOverlayBridge.requestDeviceAdmin();
+    }
+  }
+
+  void _presentRestrictedHelper(AndroidRestrictedPermission perm) {
+    final provider = context.read<AuraProvider>();
+    showRestrictedSettingsHelperDialog(
+      context,
+      permission: perm,
+      onRetryPermission: () => _requestAndroidPermission(perm),
+      onContinueWithout: perm == AndroidRestrictedPermission.overlay
+          ? () => provider.setSkipFloatingOverlay(true)
+          : null,
+    );
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     OsOverlayBridge.setOnPermissionsChanged(null);
     _milestoneCtrl.dispose();
     super.dispose();
@@ -681,12 +737,17 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                               label: const Text('Open App Info'),
                             ),
                             OutlinedButton.icon(
-                              onPressed: () async {
-                                await OsOverlayBridge
-                                    .requestOverlayPermission();
-                              },
+                              onPressed: () => _requestAndroidPermission(
+                                AndroidRestrictedPermission.overlay,
+                              ),
                               icon: const Icon(Icons.layers_outlined, size: 16),
                               label: const Text('Grant Overlay Permission'),
+                            ),
+                            TextButton(
+                              onPressed: () => _presentRestrictedHelper(
+                                AndroidRestrictedPermission.overlay,
+                              ),
+                              child: const Text('Restricted Settings Help'),
                             ),
                             TextButton(
                               onPressed: () =>
@@ -1174,14 +1235,16 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                           children: [
                             if (!_hasOverlayPermission)
                               FilledButton.tonal(
-                                onPressed: () =>
-                                    OsOverlayBridge.requestOverlayPermission(),
+                                onPressed: () => _requestAndroidPermission(
+                                  AndroidRestrictedPermission.overlay,
+                                ),
                                 child: const Text('Grant Overlay'),
                               ),
                             if (!_hasDetoxAccess) ...[
                               FilledButton.tonal(
-                                onPressed: () => OsOverlayBridge
-                                    .requestAccessibilityPermission(),
+                                onPressed: () => _requestAndroidPermission(
+                                  AndroidRestrictedPermission.accessibility,
+                                ),
                                 child: const Text('Enable App Blocker'),
                               ),
                               OutlinedButton(
@@ -1192,11 +1255,29 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen> {
                             ],
                             if (!_isDeviceAdminActive)
                               OutlinedButton.icon(
-                                onPressed: () =>
-                                    OsOverlayBridge.requestDeviceAdmin(),
-                                icon: const Icon(Icons.admin_panel_settings_outlined,
+                                onPressed: () => _requestAndroidPermission(
+                                  AndroidRestrictedPermission.deviceAdmin,
+                                ),
+                                icon: const Icon(
+                                    Icons.admin_panel_settings_outlined,
                                     size: 16),
                                 label: const Text('Enable Anti-Uninstall'),
+                              ),
+                            if (!_hasOverlayPermission ||
+                                !_hasDetoxAccess ||
+                                !_isDeviceAdminActive)
+                              TextButton.icon(
+                                onPressed: () => _presentRestrictedHelper(
+                                  !_hasDetoxAccess
+                                      ? AndroidRestrictedPermission.accessibility
+                                      : (!_hasOverlayPermission
+                                          ? AndroidRestrictedPermission.overlay
+                                          : AndroidRestrictedPermission
+                                              .deviceAdmin),
+                                ),
+                                icon: const Icon(Icons.help_outline_rounded,
+                                    size: 16),
+                                label: const Text('Restricted Settings Help'),
                               ),
                           ],
                         ),

@@ -1420,6 +1420,7 @@ class VoiceCalibrationProfile {
   final String wakePhrase;
   final int wakeSamplesRecorded;
   final int commandSamplesRecorded;
+  final double sensitivity; // 0.0 (strict / rejects TV) .. 1.0 (high sensitivity)
   final double micGainScale;
   final double noiseFloorRms;
   final double minTriggerRms;
@@ -1431,6 +1432,7 @@ class VoiceCalibrationProfile {
     this.wakePhrase = 'Hey Koshira',
     this.wakeSamplesRecorded = 0,
     this.commandSamplesRecorded = 0,
+    this.sensitivity = 0.55,
     this.micGainScale = 1.0,
     this.noiseFloorRms = 0.015,
     this.minTriggerRms = 0.035,
@@ -1443,6 +1445,7 @@ class VoiceCalibrationProfile {
     String? wakePhrase,
     int? wakeSamplesRecorded,
     int? commandSamplesRecorded,
+    double? sensitivity,
     double? micGainScale,
     double? noiseFloorRms,
     double? minTriggerRms,
@@ -1455,6 +1458,7 @@ class VoiceCalibrationProfile {
         wakeSamplesRecorded: wakeSamplesRecorded ?? this.wakeSamplesRecorded,
         commandSamplesRecorded:
             commandSamplesRecorded ?? this.commandSamplesRecorded,
+        sensitivity: sensitivity ?? this.sensitivity,
         micGainScale: micGainScale ?? this.micGainScale,
         noiseFloorRms: noiseFloorRms ?? this.noiseFloorRms,
         minTriggerRms: minTriggerRms ?? this.minTriggerRms,
@@ -1467,6 +1471,7 @@ class VoiceCalibrationProfile {
         'wakePhrase': wakePhrase,
         'wakeSamplesRecorded': wakeSamplesRecorded,
         'commandSamplesRecorded': commandSamplesRecorded,
+        'sensitivity': sensitivity,
         'micGainScale': micGainScale,
         'noiseFloorRms': noiseFloorRms,
         'minTriggerRms': minTriggerRms,
@@ -1480,6 +1485,7 @@ class VoiceCalibrationProfile {
         wakePhrase: json['wakePhrase'] as String? ?? 'Hey Koshira',
         wakeSamplesRecorded: json['wakeSamplesRecorded'] as int? ?? 0,
         commandSamplesRecorded: json['commandSamplesRecorded'] as int? ?? 0,
+        sensitivity: (json['sensitivity'] as num?)?.toDouble() ?? 0.55,
         micGainScale: (json['micGainScale'] as num?)?.toDouble() ?? 1.0,
         noiseFloorRms: (json['noiseFloorRms'] as num?)?.toDouble() ?? 0.015,
         minTriggerRms: (json['minTriggerRms'] as num?)?.toDouble() ?? 0.035,
@@ -1490,5 +1496,124 @@ class VoiceCalibrationProfile {
         calibratedAt: json['calibratedAt'] != null
             ? DateTime.tryParse(json['calibratedAt'] as String)
             : null,
+      );
+}
+
+/// Represents a calendar discovered from the device's OS calendar provider
+/// (Android `CalendarContract`: Google, Outlook, Exchange, local calendars).
+class DeviceCalendarAccount {
+  final String id;
+  final String name;
+  final String accountName;
+  final String accountType;
+  final int color;
+  final bool isPrimary;
+
+  const DeviceCalendarAccount({
+    required this.id,
+    required this.name,
+    this.accountName = '',
+    this.accountType = '',
+    this.color = 0xFF7C3AED,
+    this.isPrimary = false,
+  });
+
+  String get providerLabel {
+    final lower = '$accountType $accountName $name'.toLowerCase();
+    if (lower.contains('google') || lower.contains('gmail')) return 'Google';
+    if (lower.contains('outlook') ||
+        lower.contains('microsoft') ||
+        lower.contains('exchange') ||
+        lower.contains('office365') ||
+        lower.contains('hotmail') ||
+        lower.contains('live.com')) {
+      return 'Outlook';
+    }
+    return 'Device';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'accountName': accountName,
+        'accountType': accountType,
+        'color': color,
+        'isPrimary': isPrimary,
+      };
+
+  factory DeviceCalendarAccount.fromJson(Map<String, dynamic> json) =>
+      DeviceCalendarAccount(
+        id: (json['id'] ?? '').toString(),
+        name: (json['name'] ?? 'Calendar').toString(),
+        accountName: (json['accountName'] ?? '').toString(),
+        accountType: (json['accountType'] ?? '').toString(),
+        color: (json['color'] as num?)?.toInt() ?? 0xFF7C3AED,
+        isPrimary: json['isPrimary'] == true,
+      );
+}
+
+/// Zero-login native OS Device Calendar sync settings alongside `.ics` feeds.
+class DeviceCalendarSyncConfig {
+  final bool enabled;
+  final List<String> selectedCalendarIds;
+  final List<DeviceCalendarAccount> discoveredCalendars;
+  final DateTime? lastSyncedAt;
+  final String lastStatus;
+  final int cachedEventCount;
+
+  const DeviceCalendarSyncConfig({
+    this.enabled = false,
+    this.selectedCalendarIds = const [],
+    this.discoveredCalendars = const [],
+    this.lastSyncedAt,
+    this.lastStatus = 'Grant permission once to sync phone calendars (zero login)',
+    this.cachedEventCount = 0,
+  });
+
+  DeviceCalendarSyncConfig copyWith({
+    bool? enabled,
+    List<String>? selectedCalendarIds,
+    List<DeviceCalendarAccount>? discoveredCalendars,
+    DateTime? lastSyncedAt,
+    String? lastStatus,
+    int? cachedEventCount,
+  }) =>
+      DeviceCalendarSyncConfig(
+        enabled: enabled ?? this.enabled,
+        selectedCalendarIds: selectedCalendarIds ?? this.selectedCalendarIds,
+        discoveredCalendars: discoveredCalendars ?? this.discoveredCalendars,
+        lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+        lastStatus: lastStatus ?? this.lastStatus,
+        cachedEventCount: cachedEventCount ?? this.cachedEventCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'selectedCalendarIds': selectedCalendarIds,
+        'discoveredCalendars':
+            discoveredCalendars.map((c) => c.toJson()).toList(),
+        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+        'lastStatus': lastStatus,
+        'cachedEventCount': cachedEventCount,
+      };
+
+  factory DeviceCalendarSyncConfig.fromJson(Map<String, dynamic> json) =>
+      DeviceCalendarSyncConfig(
+        enabled: json['enabled'] as bool? ?? false,
+        selectedCalendarIds: (json['selectedCalendarIds'] as List<dynamic>? ??
+                const [])
+            .map((e) => e.toString())
+            .toList(),
+        discoveredCalendars: (json['discoveredCalendars'] as List<dynamic>? ??
+                const [])
+            .whereType<Map<String, dynamic>>()
+            .map(DeviceCalendarAccount.fromJson)
+            .toList(),
+        lastSyncedAt: json['lastSyncedAt'] != null
+            ? DateTime.tryParse(json['lastSyncedAt'] as String)
+            : null,
+        lastStatus: json['lastStatus'] as String? ??
+            'Grant permission once to sync phone calendars (zero login)',
+        cachedEventCount: json['cachedEventCount'] as int? ?? 0,
       );
 }

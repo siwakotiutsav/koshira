@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
 import '../services/device_bridge.dart';
+import '../services/vad_voice_session.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import '../utils/vad_state_machine.dart';
 
 class _CalibrationPrompt {
   final String title;
@@ -36,9 +38,13 @@ class WakeWordCalibrationScreen extends StatefulWidget {
 class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
   int _step = 0;
   bool _recording = false;
+  double _liveMicLevel = 0.0;
+  VadPhase _vadPhase = VadPhase.idle;
   String? _lastHeard;
   final List<String> _capturedWakeVariants = [];
   final List<String> _capturedCommands = [];
+  final List<double> _measuredNoiseFloors = [];
+  final List<double> _measuredSpeechPeaks = [];
 
   List<_CalibrationPrompt> _promptsFor(String wakePhrase) {
     final wake = wakePhrase.trim().isEmpty ? 'Hey Koshira' : wakePhrase.trim();
@@ -105,10 +111,33 @@ class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
         }
       }
 
-      final heard = await DeviceBridge.listenOnce(
-        prompt: 'Say: "${prompt.phrase}"',
-      );
-      final cleaned = (heard ?? '').trim();
+      String cleaned = '';
+      final micSource = NativeMicPcmAudioSource();
+      if (micSource.isSupported && provider.whisperService.isDownloaded) {
+        final session = KoshiraVadVoiceSession(
+          whisper: provider.whisperService,
+          audioSource: micSource,
+        );
+        final res = await session.captureAndTranscribe(
+          calibration: provider.voiceCalibration,
+          silenceAutoStopMs: 1200,
+          onProgress: (phase, level) {
+            if (!mounted) return;
+            setState(() {
+              _vadPhase = phase;
+              _liveMicLevel = level;
+            });
+          },
+        );
+        if (res.noiseFloorRms > 0) _measuredNoiseFloors.add(res.noiseFloorRms);
+        if (res.peakSpeechRms > 0) _measuredSpeechPeaks.add(res.peakSpeechRms);
+        cleaned = res.transcript.trim();
+      } else {
+        final heard = await DeviceBridge.listenOnce(
+          prompt: 'Say: "${prompt.phrase}"',
+        );
+        cleaned = (heard ?? '').trim();
+      }
       final recordedSample = cleaned.isNotEmpty ? cleaned : prompt.phrase;
       if (prompt.isWakeWord) {
         if (!_capturedWakeVariants.contains(recordedSample)) {
@@ -120,8 +149,10 @@ class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
 
       if (!mounted) return;
       setState(() {
+        _liveMicLevel = 0.0;
+        _vadPhase = VadPhase.idle;
         _lastHeard = cleaned.isNotEmpty
-            ? 'Captured: "$cleaned"'
+            ? 'Captured (1.2s VAD auto-stop): "$cleaned"'
             : 'Sample calibrated for "${prompt.phrase}"';
       });
 
@@ -146,13 +177,29 @@ class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
       wake,
       ..._capturedWakeVariants,
     }.toList();
+    final avgNoise = _measuredNoiseFloors.isEmpty
+        ? 0.012
+        : _measuredNoiseFloors.reduce((a, b) => a + b) /
+            _measuredNoiseFloors.length;
+    final avgPeak = _measuredSpeechPeaks.isEmpty
+        ? 0.11
+        : _measuredSpeechPeaks.reduce((a, b) => a + b) /
+            _measuredSpeechPeaks.length;
+    final tunedSensitivity = AutoVadController.sensitivityFromCalibration(
+      measuredNoiseFloor: avgNoise,
+      measuredSpeechPeak: avgPeak,
+    );
+    final tunedThreshold =
+        AutoVadController.thresholdFromSensitivity(tunedSensitivity);
     final profile = VoiceCalibrationProfile(
       calibrated: true,
       wakePhrase: wake,
       wakeSamplesRecorded: _capturedWakeVariants.length.clamp(3, 10),
       commandSamplesRecorded: _capturedCommands.length.clamp(2, 10),
-      micGainScale: 1.05,
-      minTriggerRms: 0.035,
+      sensitivity: tunedSensitivity,
+      micGainScale: avgPeak < 0.06 ? 1.25 : 1.05,
+      noiseFloorRms: avgNoise,
+      minTriggerRms: tunedThreshold,
       enrolledVariants: variants,
       calibratedAt: DateTime.now(),
     );
@@ -239,6 +286,21 @@ class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
                     current.guidance,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
+                  if (_recording) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      value: _liveMicLevel > 0 ? _liveMicLevel : null,
+                      minHeight: 6,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _vadPhase == VadPhase.speaking
+                          ? 'Speech detected — stops automatically after 1.2s of silence'
+                          : 'Armed — start speaking naturally...',
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ],
                   if (_lastHeard != null) ...[
                     const SizedBox(height: 12),
                     Text(

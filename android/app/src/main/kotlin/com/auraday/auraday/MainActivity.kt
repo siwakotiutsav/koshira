@@ -7,9 +7,11 @@ import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.CalendarContract
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -42,12 +44,15 @@ class MainActivity : FlutterActivity() {
     private val osOverlayChannelName = "com.koshira.app/os_overlay"
     private val micStreamChannelName = "com.koshira.app/mic_stream"
     private val widgetsChannelName = "com.koshira.app/widgets"
+    private val deviceCalendarChannelName = "com.koshira.app/device_calendar"
     private var oauthChannel: MethodChannel? = null
     private var deviceChannel: MethodChannel? = null
     private var osOverlayChannel: MethodChannel? = null
     private var widgetsChannel: MethodChannel? = null
+    private var deviceCalendarChannel: MethodChannel? = null
     private var pendingDeepAction: String? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingCalendarPermissionResult: MethodChannel.Result? = null
     private var pendingSpeechResult: MethodChannel.Result? = null
     private var activePlayer: MediaPlayer? = null
     private var pendingPlayResult: MethodChannel.Result? = null
@@ -60,6 +65,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQ_VOICE_PERMISSIONS = 4101
         private const val REQ_SPEECH_CAPTURE = 4102
+        private const val REQ_CALENDAR_PERMISSION = 4103
 
         @Volatile
         private var activeInstance: MainActivity? = null
@@ -214,6 +220,27 @@ class MainActivity : FlutterActivity() {
                     val act = pendingDeepAction
                     pendingDeepAction = null
                     result.success(act)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        deviceCalendarChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            deviceCalendarChannelName
+        )
+        deviceCalendarChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasPermission" -> result.success(hasCalendarPermission())
+                "requestPermission" -> handleRequestCalendarPermission(result)
+                "listCalendars" -> result.success(handleListDeviceCalendars())
+                "listEvents" -> {
+                    val calIds = call.argument<List<String>>("calendarIds") ?: emptyList()
+                    val startMs = (call.argument<Number>("startMs"))?.toLong()
+                        ?: (System.currentTimeMillis() - 7L * 86400_000L)
+                    val endMs = (call.argument<Number>("endMs"))?.toLong()
+                        ?: (System.currentTimeMillis() + 60L * 86400_000L)
+                    result.success(handleListDeviceCalendarEvents(calIds, startMs, endMs))
                 }
                 else -> result.notImplemented()
             }
@@ -636,7 +663,144 @@ class MainActivity : FlutterActivity() {
             ) == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(micGranted)
             pendingPermissionResult = null
+        } else if (requestCode == REQ_CALENDAR_PERMISSION) {
+            pendingCalendarPermissionResult?.success(hasCalendarPermission())
+            pendingCalendarPermissionResult = null
         }
+    }
+
+    private fun hasCalendarPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun handleRequestCalendarPermission(result: MethodChannel.Result) {
+        if (hasCalendarPermission()) {
+            result.success(true)
+            return
+        }
+        pendingCalendarPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(
+                Manifest.permission.READ_CALENDAR,
+                Manifest.permission.WRITE_CALENDAR
+            ),
+            REQ_CALENDAR_PERMISSION
+        )
+    }
+
+    private fun handleListDeviceCalendars(): List<Map<String, Any>> {
+        if (!hasCalendarPermission()) return emptyList()
+        val list = mutableListOf<Map<String, Any>>()
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.ACCOUNT_TYPE,
+            CalendarContract.Calendars.CALENDAR_COLOR,
+            CalendarContract.Calendars.IS_PRIMARY
+        )
+        try {
+            contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                "${CalendarContract.Calendars.VISIBLE} = 1",
+                null,
+                "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0).toString()
+                    val name = cursor.getString(1) ?: "Calendar"
+                    val accountName = cursor.getString(2) ?: ""
+                    val accountType = cursor.getString(3) ?: ""
+                    val color = cursor.getInt(4)
+                    val isPrimary = cursor.getInt(5) == 1
+                    list.add(
+                        mapOf(
+                            "id" to id,
+                            "name" to name,
+                            "accountName" to accountName,
+                            "accountType" to accountType,
+                            "color" to color,
+                            "isPrimary" to isPrimary
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private fun handleListDeviceCalendarEvents(
+        calendarIds: List<String>,
+        startMs: Long,
+        endMs: Long
+    ): List<Map<String, Any>> {
+        if (!hasCalendarPermission()) return emptyList()
+        val allowedIds = calendarIds.toSet()
+        val list = mutableListOf<Map<String, Any>>()
+        val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(builder, startMs)
+        ContentUris.appendId(builder, endMs)
+        val projection = arrayOf(
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Instances.ACCOUNT_TYPE,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.DESCRIPTION,
+            CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY
+        )
+        try {
+            contentResolver.query(
+                builder.build(),
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val eventId = cursor.getLong(0).toString()
+                    val calId = cursor.getLong(1).toString()
+                    if (allowedIds.isNotEmpty() && !allowedIds.contains(calId)) {
+                        continue
+                    }
+                    val calName = cursor.getString(2) ?: "Device Calendar"
+                    val accountType = cursor.getString(3) ?: ""
+                    val title = cursor.getString(4)?.trim().orEmpty()
+                    if (title.isEmpty()) continue
+                    val description = cursor.getString(5)?.trim().orEmpty()
+                    val location = cursor.getString(6)?.trim().orEmpty()
+                    val beginMs = cursor.getLong(7)
+                    val finishMs = cursor.getLong(8).coerceAtLeast(beginMs + 1800_000L)
+                    val allDay = cursor.getInt(9) == 1
+                    list.add(
+                        mapOf(
+                            "id" to "${calId}_${eventId}_$beginMs",
+                            "calendarId" to calId,
+                            "calendarName" to calName,
+                            "accountType" to accountType,
+                            "title" to title,
+                            "description" to description,
+                            "location" to location,
+                            "startMs" to beginMs,
+                            "endMs" to finishMs,
+                            "allDay" to allDay
+                        )
+                    )
+                    if (list.size >= 400) break
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
     }
 
     @Deprecated("Deprecated in Java")

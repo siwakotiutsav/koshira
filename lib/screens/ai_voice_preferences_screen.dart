@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../services/whisper_stt_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import '../utils/vad_state_machine.dart';
 import 'ai_assistant_screen.dart';
 import 'wake_word_calibration_screen.dart';
 
@@ -761,7 +762,50 @@ class VoicePreferencesScreen extends StatelessWidget {
                               : 'Train "Hey Koshira" (5 Prompts)',
                         ),
                       ),
+                      OutlinedButton.icon(
+                        onPressed: provider.isListeningVoice
+                            ? provider.stopActiveVoiceCapture
+                            : () => provider.captureVoiceCommand(),
+                        icon: Icon(
+                          provider.isListeningVoice
+                              ? Icons.stop_rounded
+                              : Icons.graphic_eq_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          provider.isListeningVoice
+                              ? 'Stop Listening'
+                              : 'Test VAD (1.2s Auto-Stop)',
+                        ),
+                      ),
                     ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Mic & Wake Sensitivity (${(provider.voiceCalibration.sensitivity * 100).round()}%)',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      Text(
+                        'RMS ≥ ${AutoVadController.thresholdFromSensitivity(provider.voiceCalibration.sensitivity).toStringAsFixed(3)}',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    key: const ValueKey('voice_sensitivity_slider'),
+                    value: provider.voiceCalibration.sensitivity.clamp(0.0, 1.0),
+                    min: 0.0,
+                    max: 1.0,
+                    divisions: 20,
+                    onChanged: provider.setVoiceSensitivity,
+                  ),
+                  Text(
+                    'Lower sensitivity ignores TV & room chatter; higher sensitivity picks up softer speech. VAD auto-stops after 1.2s of silence and decodes offline with Whisper.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 10),
                   TextFormField(

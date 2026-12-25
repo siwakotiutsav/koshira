@@ -11,6 +11,7 @@ import 'package:auraday/screens/settings_sync_screen.dart';
 import 'package:auraday/screens/todo_wizard_screen.dart';
 import 'package:auraday/screens/wake_word_calibration_screen.dart';
 import 'package:auraday/services/device_bridge.dart';
+import 'package:auraday/services/device_calendar_service.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
 import 'package:auraday/services/ics_import_service.dart';
@@ -18,15 +19,19 @@ import 'package:auraday/services/kokoro_tts_service.dart';
 import 'package:auraday/services/koshira_voice_service.dart';
 import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
+import 'package:auraday/services/os_overlay_bridge.dart';
 import 'package:auraday/services/productivity_command_engine.dart';
 import 'package:auraday/services/reminder_service.dart';
 import 'package:auraday/services/secure_key_storage.dart';
 import 'package:auraday/services/speech_manager.dart';
 import 'package:auraday/services/update_service.dart';
+import 'package:auraday/services/vad_voice_session.dart';
 import 'package:auraday/services/weather_service.dart';
 import 'package:auraday/services/whisper_stt_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:auraday/theme/aura_theme.dart';
+import 'package:auraday/utils/vad_state_machine.dart';
+import 'package:auraday/widgets/restricted_settings_helper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1522,4 +1527,285 @@ END:VCALENDAR''';
       provider.dispose();
     });
   });
+
+  group('Koshira v5.2.0 — VAD 1.2s Auto-Stop, Native Device Calendar + .ics Coexistence & Restricted Settings Helper', () {
+    test('AutoVadController transitions through armed -> speaking -> silencePending -> resume -> 1.2s autoStopFinal', () {
+      final vad = AutoVadController(
+        baseSpeechRmsThreshold: 0.025,
+        silenceDurationMs: 1200,
+        minSpeechMs: 160,
+      );
+      expect(vad.phase, VadPhase.idle);
+
+      vad.arm();
+      expect(vad.phase, VadPhase.armed);
+
+      // Quiet ambient noise stays armed and updates noise floor
+      expect(vad.processChunk(rms: 0.005, chunkDurationMs: 100), VadEvent.none);
+      expect(vad.phase, VadPhase.armed);
+
+      // Sustained speech onset >= 160ms transitions armed -> speaking
+      expect(vad.processChunk(rms: 0.09, chunkDurationMs: 100), VadEvent.none);
+      expect(
+        vad.processChunk(rms: 0.11, chunkDurationMs: 100),
+        VadEvent.speechStarted,
+      );
+      expect(vad.phase, VadPhase.speaking);
+
+      // Brief pause (400ms < 1200ms) enters silencePending, then speech resumes cleanly
+      expect(vad.processChunk(rms: 0.004, chunkDurationMs: 400), VadEvent.none);
+      expect(vad.phase, VadPhase.silencePending);
+      expect(vad.processChunk(rms: 0.10, chunkDurationMs: 100), VadEvent.none);
+      expect(vad.phase, VadPhase.speaking);
+      expect(vad.silenceMs, 0);
+
+      // Now sustain silence for 1200ms -> emits partial decode at 600ms (NOT autoStop yet), then autoStopFinal at 1200ms!
+      expect(
+        vad.processChunk(rms: 0.003, chunkDurationMs: 600),
+        VadEvent.requestPartialDecode,
+      );
+      expect(vad.phase, VadPhase.silencePending);
+      expect(
+        vad.processChunk(rms: 0.003, chunkDurationMs: 600),
+        VadEvent.autoStopFinal,
+      );
+      expect(vad.phase, VadPhase.finalizing);
+
+      // Sensitivity mapping: higher sensitivity yields lower RMS threshold
+      expect(
+        AutoVadController.thresholdFromSensitivity(0.9),
+        lessThan(AutoVadController.thresholdFromSensitivity(0.1)),
+      );
+    });
+
+    test('KoshiraVadVoiceSession auto-stops after 1.2s silence and decodes trimmed buffer via Offline Whisper', () async {
+      final ctrl = StreamController<Uint8List>();
+      final fakeSource = _FakePcmAudioSource(ctrl.stream);
+      Float32List? receivedAudio;
+      final whisper = WhisperSttService(
+        testTranscribeOverride: (samples) async {
+          receivedAudio = samples;
+          return const WhisperTranscriptResult(
+            success: true,
+            text: 'Hey Koshira add task review telescope calibration',
+            inferenceMs: 42,
+          );
+        },
+      );
+
+      final session = KoshiraVadVoiceSession(
+        whisper: whisper,
+        audioSource: fakeSource,
+      );
+      final captureFuture = session.captureAndTranscribe(
+        calibration: const VoiceCalibrationProfile(sensitivity: 0.6),
+        silenceAutoStopMs: 1200,
+      );
+
+      Uint8List makePcmFrame(int amplitude, int samplesCount) {
+        final bd = ByteData(samplesCount * 2);
+        for (int i = 0; i < samplesCount; i++) {
+          bd.setInt16(i * 2, i.isEven ? amplitude : -amplitude, Endian.little);
+        }
+        return bd.buffer.asUint8List();
+      }
+
+      // 100ms ambient pre-roll + 300ms loud speech + 1200ms silence -> auto-stop!
+      ctrl.add(makePcmFrame(120, 1600));
+      ctrl.add(makePcmFrame(10000, 1600));
+      ctrl.add(makePcmFrame(11000, 1600));
+      ctrl.add(makePcmFrame(9500, 1600));
+      for (int i = 0; i < 12; i++) {
+        ctrl.add(makePcmFrame(80, 1600));
+      }
+
+      final result = await captureFuture;
+      await ctrl.close();
+
+      expect(result.usedWhisper, isTrue);
+      expect(result.transcript, contains('review telescope calibration'));
+      expect(receivedAudio, isNotNull);
+      expect(receivedAudio!.length, greaterThanOrEqualTo(2400));
+      expect(fakeSource.stopped, isTrue);
+    });
+
+    test('DeviceCalendarService maps Google/Outlook/Local phone calendars and coexists cleanly with .ics and Koshira-owned events', () {
+      final startMs = DateTime(2026, 12, 25, 10, 0).millisecondsSinceEpoch;
+      final endMs = DateTime(2026, 12, 25, 11, 0).millisecondsSinceEpoch;
+
+      final googleDev = DeviceCalendarService.mapRawEventToCalendarEvent({
+        'id': '1_101_$startMs',
+        'calendarId': '1',
+        'calendarName': 'Personal Gmail',
+        'accountType': 'com.google',
+        'title': 'Observatory Standup',
+        'location': 'Room 204',
+        'startMs': startMs,
+        'endMs': endMs,
+        'allDay': false,
+      });
+      final outlookDev = DeviceCalendarService.mapRawEventToCalendarEvent({
+        'id': '2_202_$startMs',
+        'calendarId': '2',
+        'calendarName': 'University Work',
+        'accountType': 'com.microsoft.office.outlook',
+        'title': 'Faculty Seminar',
+        'startMs': startMs,
+        'endMs': endMs,
+      });
+
+      expect(googleDev.source, TaskSource.google);
+      expect(googleDev.isDeviceCalendar, isTrue);
+      expect(googleDev.isReadOnly, isTrue);
+      expect(googleDev.isKoshiraOwned, isFalse);
+      expect(googleDev.calendarName, 'Personal Gmail');
+
+      expect(outlookDev.source, TaskSource.outlook);
+      expect(outlookDev.isDeviceCalendar, isTrue);
+
+      // Coexistence check: merge preserves Koshira-owned local event AND .ics event while refreshing device calendar events
+      final koshiraOwn = CalendarEvent(
+        id: 'local_1',
+        title: 'Koshira Own Writing Block',
+        startTime: DateTime(2026, 12, 25, 14, 0),
+        endTime: DateTime(2026, 12, 25, 15, 0),
+        source: TaskSource.local,
+      );
+      final icsEvent = IcsImportService.parseIcs(
+        '''BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:ics-520@koshira
+SUMMARY:ICS Holiday Feed
+DTSTART:20261225T090000
+DTEND:20261225T093000
+END:VEVENT
+END:VCALENDAR''',
+        source: TaskSource.google,
+        feedUrl: 'https://example.com/basic.ics',
+      ).first;
+      final staleDev = DeviceCalendarService.mapRawEventToCalendarEvent({
+        'id': 'old_999',
+        'calendarName': 'Old Cal',
+        'accountType': 'local',
+        'title': 'Stale Removed Event',
+        'startMs': startMs,
+        'endMs': endMs,
+      });
+
+      final merged = DeviceCalendarService.mergeWithExisting(
+        existing: [koshiraOwn, icsEvent, staleDev],
+        incomingDeviceEvents: [googleDev, outlookDev],
+      );
+
+      expect(merged.any((e) => e.id == 'local_1' && e.isKoshiraOwned), isTrue);
+      expect(merged.any((e) => e.title == 'ICS Holiday Feed' && e.isReadOnly && !e.isDeviceCalendar), isTrue);
+      expect(merged.any((e) => e.title == 'Observatory Standup' && e.isDeviceCalendar), isTrue);
+      expect(merged.any((e) => e.title == 'Faculty Seminar' && e.isDeviceCalendar), isTrue);
+      expect(merged.any((e) => e.title == 'Stale Removed Event'), isFalse);
+    });
+
+    test('RestrictedSettingsPermissionTracker detects denied Overlay, Accessibility & Device Admin on resume and clears cleanly when granted', () {
+      final tracker = RestrictedSettingsPermissionTracker();
+
+      // 1. Overlay requested, user returns with overlay still denied -> surfaces helper!
+      tracker.markPermissionRequested(AndroidRestrictedPermission.overlay);
+      expect(
+        tracker.handleResumePermissions(
+          const NativeOverlayPermissions(overlayGranted: false),
+        ),
+        AndroidRestrictedPermission.overlay,
+      );
+      // Pending cleared so it won't re-trigger on next resume
+      expect(
+        tracker.handleResumePermissions(
+          const NativeOverlayPermissions(overlayGranted: false),
+        ),
+        isNull,
+      );
+
+      // 2. Accessibility requested, user grants it -> returns null (no dialog!)
+      tracker.markPermissionRequested(AndroidRestrictedPermission.accessibility);
+      expect(
+        tracker.handleResumePermissions(
+          const NativeOverlayPermissions(detoxAccessGranted: true),
+        ),
+        isNull,
+      );
+
+      // 3. Device Admin requested, user returns blocked -> surfaces helper!
+      tracker.markPermissionRequested(AndroidRestrictedPermission.deviceAdmin);
+      expect(
+        tracker.handleResumePermissions(
+          const NativeOverlayPermissions(deviceAdminActive: false),
+        ),
+        AndroidRestrictedPermission.deviceAdmin,
+      );
+    });
+
+    testWidgets('RestrictedSettingsHelperDialog displays 2-step guide and triggers one-tap Open App Info', (
+      WidgetTester tester,
+    ) async {
+      bool openedAppInfo = false;
+      bool retriedToggle = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AuraTheme.build(
+            atmosphere: AuraAtmosphere.dawnLavender,
+            brightness: Brightness.dark,
+            useGoogleFonts: false,
+          ),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: () => showRestrictedSettingsHelperDialog(
+                    context,
+                    permission: AndroidRestrictedPermission.accessibility,
+                    onOpenAppInfo: () => openedAppInfo = true,
+                    onRetryPermission: () => retriedToggle = true,
+                  ),
+                  child: const Text('Show Helper'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Show Helper'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Allow Restricted Settings'), findsOneWidget);
+      expect(find.textContaining('Allow restricted settings'), findsOneWidget);
+      expect(find.byKey(const ValueKey('restricted_open_app_info_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('restricted_retry_toggle_btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('restricted_open_app_info_btn')));
+      await tester.pumpAndSettle();
+      expect(openedAppInfo, isTrue);
+      expect(retriedToggle, isFalse);
+    });
+  });
+}
+
+class _FakePcmAudioSource implements PcmAudioSource {
+  final Stream<Uint8List> _stream;
+  bool stopped = false;
+
+  _FakePcmAudioSource(this._stream);
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<bool> hasPermission() async => true;
+
+  @override
+  Stream<Uint8List> startPcm16Stream({int sampleRate = 16000}) => _stream;
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+  }
 }

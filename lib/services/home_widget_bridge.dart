@@ -57,6 +57,7 @@ class HomeWidgetBridge {
     required bool focusRunning,
     required DetoxModeState detox,
     required bool isHardLocked,
+    DateTime? lastCalendarSyncAt,
   }) async {
     if (!_isAndroid) return;
 
@@ -88,10 +89,15 @@ class HomeWidgetBridge {
         ? '${detox.configuredMinutes}:00'
         : detox.formattedRemaining;
 
+    final syncedLabel = lastCalendarSyncAt != null
+        ? 'Device + .ics · Synced ${DateFormat('h:mm a').format(lastCalendarSyncAt)}'
+        : 'Device + .ics · Local';
+
     try {
       await _channel.invokeMethod<bool>('syncWidgetState', {
         'todosJson': jsonEncode(openTodos),
         'calendarJson': jsonEncode(upcomingEvents),
+        'calendarLastSynced': syncedLabel,
         'focusJson': jsonEncode({
           'label': focusLabel,
           'timeText': focusTimeText,
