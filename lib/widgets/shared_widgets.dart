@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/models.dart';
 import '../services/device_bridge.dart';
 import '../services/natural_language_parser.dart';
+import '../services/nepali_calendar_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 
@@ -54,24 +55,37 @@ Color priorityColor(TaskPriority p) {
 class SourceBadge extends StatelessWidget {
   final TaskSource source;
   final bool compact;
+  final String? labelOverride;
+  final bool isPhoneCalendar;
 
-  const SourceBadge({super.key, required this.source, this.compact = false});
+  const SourceBadge({
+    super.key,
+    required this.source,
+    this.compact = false,
+    this.labelOverride,
+    this.isPhoneCalendar = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final aura = context.aura;
     final Color color;
     final IconData icon;
-    switch (source) {
-      case TaskSource.outlook:
-        color = aura.outlookBadge;
-        icon = Icons.mail_outline_rounded;
-      case TaskSource.google:
-        color = aura.googleBadge;
-        icon = Icons.event_available_rounded;
-      case TaskSource.local:
-        color = aura.localBadge;
-        icon = Icons.auto_awesome_rounded;
+    if (isPhoneCalendar) {
+      color = Colors.teal;
+      icon = Icons.phone_android_rounded;
+    } else {
+      switch (source) {
+        case TaskSource.outlook:
+          color = aura.outlookBadge;
+          icon = Icons.mail_outline_rounded;
+        case TaskSource.google:
+          color = aura.googleBadge;
+          icon = Icons.event_available_rounded;
+        case TaskSource.local:
+          color = aura.localBadge;
+          icon = Icons.auto_awesome_rounded;
+      }
     }
 
     return Container(
@@ -90,7 +104,7 @@ class SourceBadge extends StatelessWidget {
           Icon(icon, size: compact ? 11 : 13, color: color),
           const SizedBox(width: 4),
           Text(
-            source.label,
+            labelOverride ?? (isPhoneCalendar ? 'Phone Calendar' : source.label),
             style: TextStyle(
               fontSize: compact ? 10 : 11,
               fontWeight: FontWeight.w700,
@@ -370,8 +384,12 @@ class _AuraTaskCardState extends State<AuraTaskCard> {
   @override
   Widget build(BuildContext context) {
     final provider = context.read<AuraProvider>();
+    final nepaliPrefs = context.select<AuraProvider, NepaliCalendarPrefs>(
+      (p) => p.nepaliCalendarPrefs,
+    );
     final aura = context.aura;
     final task = widget.task;
+    final calLink = task.calendarLink;
     final pColor = priorityColor(task.priority);
 
     return Card(
@@ -438,9 +456,40 @@ class _AuraTaskCardState extends State<AuraTaskCard> {
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            if (task.source != TaskSource.local)
+                            if (task.isCalendarDerived)
+                              SourceBadge(
+                                source: task.source,
+                                compact: true,
+                                isPhoneCalendar: calLink?.provider == 'phone',
+                                labelOverride: calLink?.providerDisplayName,
+                              )
+                            else if (task.source != TaskSource.local)
                               SourceBadge(source: task.source, compact: true),
-                            if (task.dueDate != null)
+                            if (calLink != null)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.event_rounded,
+                                    size: 13,
+                                    color: aura.secondaryAccent,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    calLink.isAllDay
+                                        ? '${NepaliCalendarService.formatDateForPrefs(calLink.eventStartTime, nepaliPrefs)} · All Day'
+                                        : '${NepaliCalendarService.formatDateForPrefs(calLink.eventStartTime, nepaliPrefs, includeTime: true)} – ${DateFormat('h:mm a').format(calLink.eventEndTime)}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: aura.secondaryAccent,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                ],
+                              )
+                            else if (task.dueDate != null)
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -451,8 +500,11 @@ class _AuraTaskCardState extends State<AuraTaskCard> {
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    DateFormat('MMM d · h:mm a')
-                                        .format(task.dueDate!),
+                                    NepaliCalendarService.formatDateForPrefs(
+                                      task.dueDate!,
+                                      nepaliPrefs,
+                                      includeTime: true,
+                                    ),
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall
@@ -460,6 +512,21 @@ class _AuraTaskCardState extends State<AuraTaskCard> {
                                           color: aura.secondaryAccent,
                                           fontWeight: FontWeight.w600,
                                         ),
+                                  ),
+                                ],
+                              ),
+                            if (calLink != null && calLink.location.isNotEmpty)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.place_outlined,
+                                    size: 13,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    calLink.location,
+                                    style: Theme.of(context).textTheme.bodySmall,
                                   ),
                                 ],
                               ),

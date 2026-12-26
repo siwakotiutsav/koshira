@@ -1,9 +1,10 @@
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/nepali_calendar_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import '../widgets/nepali_date_picker_dialog.dart';
 import '../widgets/shared_widgets.dart';
 
 /// Guided Koshira To-Do Wizard — starts 100% clean with zero preloaded or
@@ -49,12 +50,12 @@ class _TodoWizardScreenState extends State<TodoWizardScreen> {
   }
 
   Future<void> _pickDueDate() async {
+    final provider = context.read<AuraProvider>();
     final initial = _dueDate ?? DateTime.now().add(const Duration(days: 1));
-    final d = await showDatePicker(
+    final d = await showKoshiraDatePicker(
       context: context,
       initialDate: initial,
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 730)),
+      prefs: provider.nepaliCalendarPrefs,
     );
     if (d == null || !mounted) return;
     final t = await showTimePicker(
@@ -278,11 +279,15 @@ class _TodoWizardScreenState extends State<TodoWizardScreen> {
             children: [
               ListTile(
                 leading: Icon(Icons.event_rounded, color: aura.primaryAccent),
-                title: const Text('Deadline (optional)'),
+                title: const Text('Deadline (AD / BS · optional)'),
                 subtitle: Text(
                   _dueDate == null
                       ? 'No deadline set'
-                      : DateFormat('EEE, MMM d, y · h:mm a').format(_dueDate!),
+                      : NepaliCalendarService.formatDateForPrefs(
+                          _dueDate!,
+                          context.read<AuraProvider>().nepaliCalendarPrefs,
+                          includeTime: true,
+                        ),
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -550,7 +555,7 @@ class _TodoWizardScreenState extends State<TodoWizardScreen> {
               const SizedBox(height: 8),
               Text(
                 '${_priority.label} Priority'
-                '${_dueDate != null ? ' · Due ${DateFormat('MMM d · h:mm a').format(_dueDate!)}' : ''}'
+                '${_dueDate != null ? ' · Due ${NepaliCalendarService.formatDateForPrefs(_dueDate!, context.read<AuraProvider>().nepaliCalendarPrefs, includeTime: true)}' : ''}'
                 ' · ${_recurrence.humanSummary}',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.9)),
               ),

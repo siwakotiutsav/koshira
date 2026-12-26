@@ -10,6 +10,7 @@ import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
 import 'package:auraday/screens/todo_wizard_screen.dart';
 import 'package:auraday/screens/wake_word_calibration_screen.dart';
+import 'package:auraday/services/calendar_task_sync_engine.dart';
 import 'package:auraday/services/device_bridge.dart';
 import 'package:auraday/services/device_calendar_service.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
@@ -19,6 +20,8 @@ import 'package:auraday/services/kokoro_tts_service.dart';
 import 'package:auraday/services/koshira_voice_service.dart';
 import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
+import 'package:auraday/services/nepali_calendar_service.dart';
+import 'package:auraday/services/nepali_festivals_data.dart';
 import 'package:auraday/services/os_overlay_bridge.dart';
 import 'package:auraday/services/productivity_command_engine.dart';
 import 'package:auraday/services/reminder_service.dart';
@@ -31,6 +34,7 @@ import 'package:auraday/services/whisper_stt_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:auraday/theme/aura_theme.dart';
 import 'package:auraday/utils/vad_state_machine.dart';
+import 'package:auraday/widgets/nepali_date_picker_dialog.dart';
 import 'package:auraday/widgets/restricted_settings_helper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1785,6 +1789,388 @@ END:VCALENDAR''',
       await tester.pumpAndSettle();
       expect(openedAppInfo, isTrue);
       expect(retriedToggle, isFalse);
+    });
+  });
+
+  group('Unified Calendar-to-Task Integration & Nepali Bikram Sambat Calendar', () {
+    test('projects Google, Outlook, Phone, Recurring & All-Day events into Task List with dedupe, update/cancel sync, local completion preservation & zero duplicate reminders', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final now = DateTime(2026, 12, 25, 9, 0);
+
+      final koshiraTask = TodoItem(
+        id: 'local_task_1',
+        title: 'Write Thesis Section 3',
+        createdAt: now,
+      );
+
+      final googleEvt = CalendarEvent(
+        id: 'g_100',
+        title: 'Physics Research Meeting',
+        location: 'Lab 4B',
+        startTime: DateTime(2026, 12, 25, 10, 0),
+        endTime: DateTime(2026, 12, 25, 11, 0),
+        source: TaskSource.google,
+        calendarName: 'Google Primary',
+      );
+      // Duplicate mirror of the exact same Google event coming from Phone Calendar -> MUST dedupe!
+      final googlePhoneMirror = CalendarEvent(
+        id: 'devcal_1_999',
+        title: 'Physics Research Meeting',
+        location: 'Lab 4B',
+        startTime: DateTime(2026, 12, 25, 10, 0),
+        endTime: DateTime(2026, 12, 25, 11, 0),
+        source: TaskSource.google,
+        isDeviceCalendar: true,
+        isReadOnly: true,
+        calendarName: 'Google Primary',
+      );
+      final outlookEvt = CalendarEvent(
+        id: 'o_200',
+        title: 'Doctor Appointment',
+        location: 'City Clinic',
+        startTime: DateTime(2026, 12, 25, 14, 0),
+        endTime: DateTime(2026, 12, 25, 15, 0),
+        source: TaskSource.outlook,
+        calendarName: 'Outlook Personal',
+      );
+      final phoneEvt = CalendarEvent(
+        id: 'devcal_3_300',
+        title: 'Gym Session',
+        startTime: DateTime(2026, 12, 25, 18, 0),
+        endTime: DateTime(2026, 12, 25, 19, 0),
+        source: TaskSource.local,
+        isDeviceCalendar: true,
+        isReadOnly: true,
+        calendarName: 'Phone Local',
+      );
+      // Recurring instances + All-day multi-day event
+      final recDay1 = CalendarEvent(
+        id: 'rec_standup_1',
+        title: 'Lab Standup',
+        startTime: DateTime(2026, 12, 25, 9, 30),
+        endTime: DateTime(2026, 12, 25, 9, 45),
+        source: TaskSource.google,
+      );
+      final recDay2 = CalendarEvent(
+        id: 'rec_standup_2',
+        title: 'Lab Standup',
+        startTime: DateTime(2026, 12, 26, 9, 30),
+        endTime: DateTime(2026, 12, 26, 9, 45),
+        source: TaskSource.google,
+      );
+      final allDayMulti = CalendarEvent(
+        id: 'allday_conf',
+        title: 'Astrophysics Winter Workshop',
+        startTime: DateTime(2026, 12, 24),
+        endTime: DateTime(2026, 12, 27),
+        isAllDay: true,
+        source: TaskSource.outlook,
+      );
+
+      // Initial sync
+      final synced1 = CalendarTaskSyncEngine.reconcile(
+        existingTodos: [koshiraTask],
+        calendarEvents: [
+          googleEvt,
+          googlePhoneMirror,
+          outlookEvt,
+          phoneEvt,
+          recDay1,
+          recDay2,
+          allDayMulti,
+        ],
+        now: now,
+      );
+
+      // Ordinary Koshira task untouched + 6 unique calendar tasks (mirror deduplicated!)
+      expect(synced1.length, 7);
+      expect(synced1.any((t) => t.id == 'local_task_1' && !t.isCalendarDerived), isTrue);
+      expect(
+        synced1.where((t) => t.title == 'Physics Research Meeting').length,
+        1,
+      );
+      expect(synced1.any((t) => t.title == 'Doctor Appointment' && t.source == TaskSource.outlook), isTrue);
+      expect(synced1.any((t) => t.title == 'Gym Session' && t.calendarLink?.provider == 'phone'), isTrue);
+      expect(synced1.where((t) => t.title == 'Lab Standup').length, 2);
+      final allDayTask = synced1.firstWhere((t) => t.title == 'Astrophysics Winter Workshop');
+      expect(allDayTask.calendarLink?.isAllDay, isTrue);
+      expect(allDayTask.inMyDay, isTrue);
+
+      // Repeated sync never duplicates
+      final syncedAgain = CalendarTaskSyncEngine.reconcile(
+        existingTodos: synced1,
+        calendarEvents: [
+          googleEvt,
+          googlePhoneMirror,
+          outlookEvt,
+          phoneEvt,
+          recDay1,
+          recDay2,
+          allDayMulti,
+        ],
+        now: now,
+      );
+      expect(syncedAgain.length, 7);
+
+      // User marks Physics Research Meeting completed + adds personal notes locally
+      final withLocalDone = syncedAgain.map((t) {
+        if (t.title == 'Physics Research Meeting') {
+          return t.copyWith(
+            isCompleted: true,
+            completedAt: now,
+            notes: 'Bring NGC 253 calibration plots',
+            priority: TaskPriority.high,
+          );
+        }
+        return t;
+      }).toList();
+
+      // Now event is rescheduled to 11:30 AM AND Doctor Appointment is canceled!
+      final rescheduledGoogle = googleEvt.copyWith(
+        startTime: DateTime(2026, 12, 25, 11, 30),
+        endTime: DateTime(2026, 12, 25, 12, 30),
+        location: 'Room 501',
+      );
+      final syncedAfterChanges = CalendarTaskSyncEngine.reconcile(
+        existingTodos: withLocalDone,
+        calendarEvents: [rescheduledGoogle, phoneEvt, recDay1, recDay2, allDayMulti],
+        now: now,
+      );
+
+      // Canceled Doctor Appointment removed; rescheduled Physics Meeting updated WITH local completion & notes preserved!
+      expect(syncedAfterChanges.any((t) => t.title == 'Doctor Appointment'), isFalse);
+      final updatedPhysics = syncedAfterChanges.firstWhere(
+        (t) => t.title == 'Physics Research Meeting',
+      );
+      expect(updatedPhysics.dueDate, DateTime(2026, 12, 25, 11, 30));
+      expect(updatedPhysics.calendarLink?.location, 'Room 501');
+      expect(updatedPhysics.isCompleted, isTrue);
+      expect(updatedPhysics.notes, 'Bring NGC 253 calibration plots');
+      expect(updatedPhysics.priority, TaskPriority.high);
+
+      // Reminder deduplication: calendar-derived tasks with external reminders do NOT create duplicate Koshira task reminders
+      final reminders = ReminderService.syncSmartReminders(
+        existing: const [],
+        todos: syncedAfterChanges,
+        events: [rescheduledGoogle, phoneEvt],
+        habits: const [],
+        alarms: const [],
+        quietHours: const QuietHoursConfig(enabled: false),
+        now: now,
+      );
+      expect(
+        reminders.any((r) => r.linkedEntityId == 'task_${updatedPhysics.id}'),
+        isFalse,
+      );
+
+      // Provider-level verification: completing linked task does NOT delete original CalendarEvent,
+      // and disabling "Show calendar events in task list" hides from task views while keeping Schedule intact!
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      await provider.addCalendarEvent(
+        title: 'Department Colloquium',
+        startTime: DateTime(2026, 12, 25, 15, 0),
+        endTime: DateTime(2026, 12, 25, 16, 0),
+        source: TaskSource.google,
+      );
+      expect(provider.googleCalendarTodos.length, 1);
+      final linkedId = provider.googleCalendarTodos.first.id;
+      await provider.toggleTodoCompleted(linkedId);
+      expect(provider.googleCalendarTodos.first.isCompleted, isTrue);
+      expect(provider.events.any((e) => e.title == 'Department Colloquium'), isTrue);
+
+      await provider.setShowCalendarEventsInTasks(false);
+      expect(provider.visibleTodos.any((t) => t.id == linkedId), isFalse);
+      expect(provider.events.any((e) => e.title == 'Department Colloquium'), isTrue);
+      await provider.setShowCalendarEventsInTasks(true);
+      expect(provider.visibleTodos.any((t) => t.id == linkedId), isTrue);
+      provider.dispose();
+    });
+
+    test('NepaliCalendarService performs accurate bidirectional AD <-> BS conversion, month/year boundaries, Nepali numerals & range validation', () {
+      // 1. Nepali New Year 2083 BS = 1 Baisakh 2083 = April 14, 2026 (Tuesday)
+      final nyBs = NepaliCalendarService.tryAdToBs(DateTime(2026, 4, 14));
+      expect(nyBs.isSupported, isTrue);
+      expect(nyBs.value!.year, 2083);
+      expect(nyBs.value!.month, 1);
+      expect(nyBs.value!.day, 1);
+      expect(nyBs.value!.monthNepali, 'बैशाख');
+      expect(nyBs.value!.dartWeekday, DateTime.tuesday);
+
+      // Day before Nepali New Year 2083 = last day of Chaitra 2082 BS (year boundary!)
+      final yearEndBs = NepaliCalendarService.tryAdToBs(DateTime(2026, 4, 13));
+      expect(yearEndBs.isSupported, isTrue);
+      expect(yearEndBs.value!.year, 2082);
+      expect(yearEndBs.value!.month, 12);
+      expect(
+        yearEndBs.value!.day,
+        NepaliCalendarService.daysInBsMonth(2082, 12),
+      );
+
+      // 2. Reverse conversion BS -> AD round-trip across key 2083 BS dates
+      final dashainAd = NepaliCalendarService.tryBsToAd(2083, 7, 4);
+      expect(dashainAd.isSupported, isTrue);
+      expect(dashainAd.value, DateTime(2026, 10, 21));
+
+      final magheAd = NepaliCalendarService.tryBsToAd(2083, 10, 1);
+      expect(magheAd.isSupported, isTrue);
+      expect(magheAd.value, DateTime(2027, 1, 15));
+
+      // 3. Exact 12 Nepali month names & Devanagari numeral conversion
+      expect(NepaliCalendarService.nepaliMonthNames.length, 12);
+      expect(NepaliCalendarService.nepaliMonthNames.first, 'बैशाख');
+      expect(NepaliCalendarService.nepaliMonthNames.last, 'चैत');
+      expect(NepaliCalendarService.toNepaliDigits('2083'), '२०८३');
+
+      // 4. Invalid day & out-of-range year validation (never approximates!)
+      expect(NepaliCalendarService.tryBsToAd(2083, 1, 35).isSupported, isFalse);
+      expect(
+        NepaliCalendarService.tryBsToAd(
+          NepaliCalendarService.maxSupportedBsYear + 1,
+          1,
+          1,
+        ).isSupported,
+        isFalse,
+      );
+      expect(
+        NepaliCalendarService.tryBsToAd(
+          NepaliCalendarService.minSupportedBsYear - 1,
+          1,
+          1,
+        ).isSupported,
+        isFalse,
+      );
+      expect(NepaliCalendarService.tryAdToBs(DateTime(1850, 1, 1)).isSupported, isFalse);
+
+      // 5. Display modes: Gregorian Only, Nepali Only, Dual
+      final d = DateTime(2026, 10, 21);
+      final adOnly = NepaliCalendarService.formatDateForPrefs(
+        d,
+        const NepaliCalendarPrefs(displayMode: CalendarDisplayMode.gregorianOnly),
+      );
+      final bsOnly = NepaliCalendarService.formatDateForPrefs(
+        d,
+        const NepaliCalendarPrefs(
+          displayMode: CalendarDisplayMode.nepaliOnly,
+          useNepaliNumerals: true,
+        ),
+      );
+      final dual = NepaliCalendarService.formatDateForPrefs(
+        d,
+        const NepaliCalendarPrefs(
+          displayMode: CalendarDisplayMode.dual,
+          useNepaliNumerals: true,
+        ),
+      );
+      expect(adOnly, isNot(contains('कार्तिक')));
+      expect(bsOnly, contains('कार्तिक'));
+      expect(bsOnly, contains('२०८३'));
+      expect(dual, contains('Oct 21'));
+      expect(dual, contains('कार्तिक'));
+    });
+
+    test('NepaliFestivalsDatabase contains source-verified 2083 BS festivals, categories & opt-in reminders without auto-enabling all', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      // Verified 2083 BS festival checks
+      final dashain = NepaliFestivalsDatabase.festivalsForAdDate(DateTime(2026, 10, 21));
+      expect(dashain.length, 1);
+      expect(dashain.first.name, contains('Vijaya Dashami'));
+      expect(dashain.first.category, NepaliHolidayCategory.nationalHoliday);
+      expect(dashain.first.verified, isTrue);
+      expect(dashain.first.source, contains('Nepal Rajpatra'));
+
+      final gaiJatra = NepaliFestivalsDatabase.festivalsForAdDate(DateTime(2026, 8, 29));
+      expect(gaiJatra.first.name, 'Gai Jatra');
+      expect(gaiJatra.first.category, NepaliHolidayCategory.regionalHoliday);
+
+      final nepalSambat = NepaliFestivalsDatabase.festivalsForAdDate(DateTime(2026, 11, 10));
+      expect(nepalSambat.first.name, contains('Nepal Sambat 1147'));
+
+      final holiHill = NepaliFestivalsDatabase.festivalsForAdDate(DateTime(2027, 3, 21));
+      final holiTerai = NepaliFestivalsDatabase.festivalsForAdDate(DateTime(2027, 3, 22));
+      expect(holiHill.first.category, NepaliHolidayCategory.regionalHoliday);
+      expect(holiTerai.first.category, NepaliHolidayCategory.regionalHoliday);
+
+      // Future unannounced year (2085 BS) marks solar New Year transparently as unconfirmed!
+      final ny2085Ad = NepaliCalendarService.tryBsToAd(2085, 1, 1).value!;
+      final futureObs = NepaliFestivalsDatabase.festivalsForAdDate(ny2085Ad);
+      expect(futureObs.length, 1);
+      expect(futureObs.first.verified, isFalse);
+
+      // Opt-in festival reminders: none enabled by default, enabling Dashain creates 1 reminder, disabling removes it!
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      expect(provider.nepaliCalendarPrefs.enabledFestivalReminderIds, isEmpty);
+      expect(
+        provider.reminders.where((r) => (r.linkedEntityId ?? '').startsWith('np_fest_')),
+        isEmpty,
+      );
+
+      await provider.toggleNepaliFestivalReminder('np_2083_tamu_lhosar');
+      expect(
+        provider.nepaliCalendarPrefs.enabledFestivalReminderIds,
+        contains('np_2083_tamu_lhosar'),
+      );
+      expect(
+        provider.reminders.where((r) => r.linkedEntityId == 'np_fest_np_2083_tamu_lhosar').length,
+        1,
+      );
+
+      // Calling toggle again disables & cleans up reminder cleanly
+      await provider.toggleNepaliFestivalReminder('np_2083_tamu_lhosar');
+      expect(
+        provider.reminders.where((r) => r.linkedEntityId == 'np_fest_np_2083_tamu_lhosar'),
+        isEmpty,
+      );
+      provider.dispose();
+    });
+
+    testWidgets('Dual AD/BS Date Picker converts BS date selection into standard Gregorian DateTime', (
+      WidgetTester tester,
+    ) async {
+      DateTime? picked;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AuraTheme.build(
+            atmosphere: AuraAtmosphere.dawnLavender,
+            brightness: Brightness.dark,
+            useGoogleFonts: false,
+          ),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: () async {
+                    picked = await showKoshiraDatePicker(
+                      context: context,
+                      initialDate: DateTime(2026, 4, 14),
+                      prefs: const NepaliCalendarPrefs(
+                        displayMode: CalendarDisplayMode.dual,
+                      ),
+                      startInNepali: true,
+                    );
+                  },
+                  child: const Text('Pick BS Date'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Pick BS Date'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Nepali (BS)'), findsOneWidget);
+      expect(find.textContaining('April 14, 2026'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('koshira_date_picker_confirm')));
+      await tester.pumpAndSettle();
+
+      expect(picked, DateTime(2026, 4, 14));
     });
   });
 }

@@ -1617,3 +1617,82 @@ class DeviceCalendarSyncConfig {
         cachedEventCount: json['cachedEventCount'] as int? ?? 0,
       );
 }
+
+enum CalendarDisplayMode {
+  gregorianOnly,
+  nepaliOnly,
+  dual,
+}
+
+extension CalendarDisplayModeX on CalendarDisplayMode {
+  String get label => switch (this) {
+        CalendarDisplayMode.gregorianOnly => 'Gregorian (AD) Only',
+        CalendarDisplayMode.nepaliOnly => 'Nepali (BS) Only',
+        CalendarDisplayMode.dual => 'Dual (AD + BS)',
+      };
+
+  String get shortLabel => switch (this) {
+        CalendarDisplayMode.gregorianOnly => 'AD',
+        CalendarDisplayMode.nepaliOnly => 'BS',
+        CalendarDisplayMode.dual => 'AD + BS',
+      };
+}
+
+/// User configuration for Nepali Bikram Sambat calendar display, numeral style,
+/// cultural festival indicators, and opt-in per-festival reminder IDs.
+class NepaliCalendarPrefs {
+  final CalendarDisplayMode displayMode;
+  final bool useNepaliNumerals;
+  final bool showFestivals;
+  final List<String> enabledFestivalReminderIds;
+  final int festivalReminderDaysBefore;
+
+  const NepaliCalendarPrefs({
+    this.displayMode = CalendarDisplayMode.dual,
+    this.useNepaliNumerals = false,
+    this.showFestivals = true,
+    this.enabledFestivalReminderIds = const [],
+    this.festivalReminderDaysBefore = 1,
+  });
+
+  NepaliCalendarPrefs copyWith({
+    CalendarDisplayMode? displayMode,
+    bool? useNepaliNumerals,
+    bool? showFestivals,
+    List<String>? enabledFestivalReminderIds,
+    int? festivalReminderDaysBefore,
+  }) =>
+      NepaliCalendarPrefs(
+        displayMode: displayMode ?? this.displayMode,
+        useNepaliNumerals: useNepaliNumerals ?? this.useNepaliNumerals,
+        showFestivals: showFestivals ?? this.showFestivals,
+        enabledFestivalReminderIds:
+            enabledFestivalReminderIds ?? this.enabledFestivalReminderIds,
+        festivalReminderDaysBefore:
+            festivalReminderDaysBefore ?? this.festivalReminderDaysBefore,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'displayMode': displayMode.name,
+        'useNepaliNumerals': useNepaliNumerals,
+        'showFestivals': showFestivals,
+        'enabledFestivalReminderIds': enabledFestivalReminderIds,
+        'festivalReminderDaysBefore': festivalReminderDaysBefore,
+      };
+
+  factory NepaliCalendarPrefs.fromJson(Map<String, dynamic> json) =>
+      NepaliCalendarPrefs(
+        displayMode: CalendarDisplayMode.values.firstWhere(
+          (m) => m.name == json['displayMode'],
+          orElse: () => CalendarDisplayMode.dual,
+        ),
+        useNepaliNumerals: json['useNepaliNumerals'] as bool? ?? false,
+        showFestivals: json['showFestivals'] as bool? ?? true,
+        enabledFestivalReminderIds:
+            (json['enabledFestivalReminderIds'] as List<dynamic>? ?? const [])
+                .map((e) => e.toString())
+                .toList(),
+        festivalReminderDaysBefore:
+            (json['festivalReminderDaysBefore'] as num?)?.toInt() ?? 1,
+      );
+}

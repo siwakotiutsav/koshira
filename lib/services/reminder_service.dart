@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 import '../models/models.dart';
 import 'morning_briefing_service.dart';
+import 'nepali_festivals_data.dart';
 import 'platform_notify.dart';
 
 class ReminderService {
@@ -40,18 +41,36 @@ class ReminderService {
     MorningBriefingConfig? briefingConfig,
     WeatherData? weather,
     bool useFahrenheit = true,
+    NepaliCalendarPrefs? nepaliCalendarPrefs,
     DateTime? now,
   }) {
     final base = now ?? DateTime.now();
     final updated = List<ReminderItem>.from(existing);
+    final enabledFestIds =
+        nepaliCalendarPrefs?.enabledFestivalReminderIds.toSet() ?? const {};
+    // Remove un-selected festival reminders cleanly
+    updated.removeWhere(
+      (r) =>
+          r.linkedEntityId != null &&
+          r.linkedEntityId!.startsWith('np_fest_') &&
+          !enabledFestIds.contains(r.linkedEntityId!.substring(8)),
+    );
     final linkedIds = updated
         .where((r) => r.linkedEntityId != null)
         .map((r) => r.linkedEntityId!)
         .toSet();
 
-    // 1. Task Reminders (30 min before due date)
+    // 1. Task Reminders (30 min before due date).
+    // Avoid duplicate notifications: if a calendar-derived task already has
+    // an external calendar reminder (Google / Outlook / Phone) and the user did
+    // not explicitly set an extra Koshira reminderAt, skip auto-creating one.
     for (final todo in todos) {
       if (todo.isCompleted || todo.dueDate == null) continue;
+      if (todo.isCalendarDerived &&
+          todo.reminderAt == null &&
+          (todo.calendarLink?.hasExternalReminder ?? true)) {
+        continue;
+      }
       final key = 'task_${todo.id}';
       if (linkedIds.contains(key)) continue;
       final rawTime =
@@ -213,6 +232,47 @@ class ReminderService {
             linkedEntityId: planKey,
           ),
         );
+      }
+    }
+
+    // 6. Optional Opt-In Nepali Festival Reminders (only for user-selected festivals)
+    if (nepaliCalendarPrefs != null && enabledFestIds.isNotEmpty) {
+      final leadDays =
+          nepaliCalendarPrefs.festivalReminderDaysBefore.clamp(0, 7);
+      for (final festId in enabledFestIds) {
+        final fest = NepaliFestivalsDatabase.festivalById(festId);
+        if (fest == null) continue;
+        final key = 'np_fest_${fest.id}';
+        if (linkedIds.contains(key)) continue;
+        final remindDate = fest.adDate.subtract(Duration(days: leadDays));
+        final remindAt = DateTime(
+          remindDate.year,
+          remindDate.month,
+          remindDate.day,
+          9,
+          0,
+        );
+        if (remindAt.isAfter(base.subtract(const Duration(hours: 12)))) {
+          final whenNote = leadDays == 0
+              ? 'Today'
+              : (leadDays == 1 ? 'Tomorrow' : 'In $leadDays days');
+          updated.add(
+            ReminderItem(
+              id: _uuid.v4(),
+              title: '${fest.name} (${fest.nepaliName})',
+              body:
+                  '$whenNote · ${fest.formattedBsDate(useNepaliNumerals: nepaliCalendarPrefs.useNepaliNumerals)} · ${fest.category.label}',
+              type: ReminderType.task,
+              scheduledAt: smartScheduleTime(
+                proposed: remindAt,
+                type: ReminderType.task,
+                quietHours: quietHours,
+              ),
+              linkedEntityId: key,
+            ),
+          );
+          linkedIds.add(key);
+        }
       }
     }
 

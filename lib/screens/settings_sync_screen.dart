@@ -6,6 +6,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../config/app_config.dart';
 import '../models/models.dart';
 import '../services/device_calendar_service.dart';
+import '../services/nepali_calendar_service.dart';
+import '../services/nepali_festivals_data.dart';
 import '../services/os_overlay_bridge.dart';
 import '../services/update_service.dart';
 import '../state/aura_provider.dart';
@@ -345,10 +347,93 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
 
           // Zero-Login Native Device Calendar Sync (Android CalendarContract)
           Text(
-            'Calendar Sync (Zero-Login Device & .ics)',
+            'Calendar Sync, Task Integration & Nepali Calendar',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    key: const ValueKey('show_calendar_events_in_tasks_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    value: provider.showCalendarEventsInTasks,
+                    onChanged: provider.setShowCalendarEventsInTasks,
+                    title: const Text('Show calendar events in task list'),
+                    subtitle: const Text(
+                      'Automatically display Google, Outlook & Phone Calendar events as linked tasks in Koshira Tasks. Disabling keeps all events in Schedule.',
+                    ),
+                  ),
+                  const Divider(height: 20),
+                  Row(
+                    children: [
+                      Icon(Icons.translate_rounded, color: aura.primaryAccent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Nepali Bikram Sambat Calendar (AD / BS)',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: CalendarDisplayMode.values.map((mode) {
+                      return ChoiceChip(
+                        label: Text(mode.label),
+                        selected:
+                            provider.nepaliCalendarPrefs.displayMode == mode,
+                        onSelected: (_) => provider.updateNepaliCalendarPrefs(
+                          provider.nepaliCalendarPrefs
+                              .copyWith(displayMode: mode),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: provider.nepaliCalendarPrefs.useNepaliNumerals,
+                    onChanged: (v) => provider.updateNepaliCalendarPrefs(
+                      provider.nepaliCalendarPrefs
+                          .copyWith(useNepaliNumerals: v),
+                    ),
+                    title: const Text('Use Nepali Numerals (०–९)'),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: provider.nepaliCalendarPrefs.showFestivals,
+                    onChanged: (v) => provider.updateNepaliCalendarPrefs(
+                      provider.nepaliCalendarPrefs.copyWith(showFestivals: v),
+                    ),
+                    title: const Text('Show Nepali Festivals & Holidays'),
+                    subtitle: Text(
+                      '2083 BS dates verified from Nepal Rajpatra · Offline BS ${NepaliCalendarService.minSupportedBsYear}–${NepaliCalendarService.maxSupportedBsYear}',
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('manage_nepali_festival_reminders_btn'),
+                      onPressed: () =>
+                          _showFestivalRemindersDialog(context, provider),
+                      icon: const Icon(Icons.celebration_outlined, size: 18),
+                      label: Text(
+                        'Optional Festival Reminders (${provider.nepaliCalendarPrefs.enabledFestivalReminderIds.length} active)',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -843,6 +928,64 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showFestivalRemindersDialog(
+    BuildContext context,
+    AuraProvider provider,
+  ) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer<AuraProvider>(
+        builder: (ctx, p, _) {
+          final np = p.nepaliCalendarPrefs;
+          return AlertDialog(
+            title: const Text('Nepali Festival Reminders (Opt-In)'),
+            content: SizedBox(
+              width: 420,
+              height: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Choose specific verified 2083 BS festivals you want Koshira to remind you about (${np.festivalReminderDaysBefore} day(s) before). None are enabled automatically.',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount:
+                          NepaliFestivalsDatabase.verified2083Festivals.length,
+                      itemBuilder: (_, idx) {
+                        final f =
+                            NepaliFestivalsDatabase.verified2083Festivals[idx];
+                        final on = np.enabledFestivalReminderIds.contains(f.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          value: on,
+                          title: Text('${f.name} (${f.nepaliName})'),
+                          subtitle: Text(
+                            '${f.formattedBsDate(useNepaliNumerals: np.useNepaliNumerals)} · ${f.category.label}',
+                          ),
+                          onChanged: (_) =>
+                              p.toggleNepaliFestivalReminder(f.id),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Done'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

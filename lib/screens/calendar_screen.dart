@@ -2,12 +2,15 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/models.dart';
+import '../services/nepali_calendar_service.dart';
+import '../services/nepali_festivals_data.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
+import '../widgets/nepali_date_picker_dialog.dart';
 import '../widgets/shared_widgets.dart';
 import 'calendar_wizard_screen.dart';
 
-enum _CalendarViewMode { month, week }
+enum _CalendarViewMode { month, week, day }
 
 class CalendarScreen extends StatefulWidget {
   const CalendarScreen({super.key});
@@ -39,8 +42,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   Future<void> _showAddEventDialog() async {
+    final provider = context.read<AuraProvider>();
     final titleCtrl = TextEditingController();
     final locCtrl = TextEditingController();
+    DateTime pickedDay = _selectedDay;
     TimeOfDay startTime = const TimeOfDay(hour: 10, minute: 0);
     TimeOfDay endTime = const TimeOfDay(hour: 11, minute: 0);
     bool addToTodo = true;
@@ -66,7 +71,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     labelText: 'Location or Meeting Link',
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final d = await showKoshiraDatePicker(
+                        context: ctx,
+                        initialDate: pickedDay,
+                        prefs: provider.nepaliCalendarPrefs,
+                      );
+                      if (d != null) setState(() => pickedDay = d);
+                    },
+                    icon: const Icon(Icons.calendar_month_rounded, size: 16),
+                    label: Text(
+                      NepaliCalendarService.formatDateForPrefs(
+                        pickedDay,
+                        provider.nepaliCalendarPrefs,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
@@ -122,16 +148,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
     if (saved == true && titleCtrl.text.trim().isNotEmpty && mounted) {
       final s = DateTime(
-        _selectedDay.year,
-        _selectedDay.month,
-        _selectedDay.day,
+        pickedDay.year,
+        pickedDay.month,
+        pickedDay.day,
         startTime.hour,
         startTime.minute,
       );
       final e = DateTime(
-        _selectedDay.year,
-        _selectedDay.month,
-        _selectedDay.day,
+        pickedDay.year,
+        pickedDay.month,
+        pickedDay.day,
         endTime.hour,
         endTime.minute,
       );
@@ -145,8 +171,103 @@ class _CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
+  Future<void> _showNepaliSettingsDialog(AuraProvider provider) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer<AuraProvider>(
+        builder: (ctx, p, _) {
+          final np = p.nepaliCalendarPrefs;
+          return AlertDialog(
+            title: const Text('Nepali Calendar (Bikram Sambat)'),
+            content: SizedBox(
+              width: 380,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Calendar Display Mode',
+                      style: Theme.of(ctx).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: CalendarDisplayMode.values
+                          .map(
+                            (mode) => ChoiceChip(
+                              label: Text(mode.label),
+                              selected: np.displayMode == mode,
+                              onSelected: (_) => p.updateNepaliCalendarPrefs(
+                                np.copyWith(displayMode: mode),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: np.useNepaliNumerals,
+                      onChanged: (v) => p.updateNepaliCalendarPrefs(
+                        np.copyWith(useNepaliNumerals: v),
+                      ),
+                      title: const Text('Use Nepali Numerals (०–९)'),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: np.showFestivals,
+                      onChanged: (v) => p.updateNepaliCalendarPrefs(
+                        np.copyWith(showFestivals: v),
+                      ),
+                      title: const Text('Show Nepali Festivals & Holidays'),
+                    ),
+                    const Divider(),
+                    Text(
+                      'Supported offline BS conversion: ${NepaliCalendarService.minSupportedBsYear}–${NepaliCalendarService.maxSupportedBsYear} BS (verified Nepal Panchanga month lengths).',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildCalendarSurface(AuraProvider provider, AuraPalette aura) {
     final today = DateTime.now();
+    final np = provider.nepaliCalendarPrefs;
+    final anchor =
+        _viewMode == _CalendarViewMode.month ? _focusedMonth : _selectedDay;
+    final adHeader = DateFormat('MMMM yyyy').format(anchor);
+    final bsSpan = NepaliCalendarService.formatBsSpanForAdMonth(
+      anchor,
+      useNepaliNumerals: np.useNepaliNumerals,
+    );
+    final headerPrimary =
+        np.displayMode == CalendarDisplayMode.nepaliOnly ? bsSpan : adHeader;
+    final headerSecondary = switch (np.displayMode) {
+      CalendarDisplayMode.dual => bsSpan,
+      CalendarDisplayMode.nepaliOnly => adHeader,
+      CalendarDisplayMode.gregorianOnly => _viewMode == _CalendarViewMode.month
+          ? 'Monthly overview'
+          : _viewMode == _CalendarViewMode.week
+              ? 'Week of ${DateFormat('MMM d').format(_startOfWeek(_selectedDay))}'
+              : DateFormat('EEEE, MMM d').format(_selectedDay),
+    };
+    final weekdays = np.displayMode == CalendarDisplayMode.nepaliOnly
+        ? NepaliCalendarService.nepaliWeekdaysShortSunFirst
+        : const ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
     return Card(
       child: Padding(
@@ -161,18 +282,20 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        DateFormat('MMMM yyyy').format(
-                          _viewMode == _CalendarViewMode.month
-                              ? _focusedMonth
-                              : _selectedDay,
-                        ),
+                        headerPrimary,
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        _viewMode == _CalendarViewMode.month
-                            ? 'Monthly overview'
-                            : 'Week of ${DateFormat('MMM d').format(_startOfWeek(_selectedDay))}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        headerSecondary,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: np.displayMode == CalendarDisplayMode.dual
+                                  ? aura.primaryAccent
+                                  : null,
+                              fontWeight:
+                                  np.displayMode == CalendarDisplayMode.dual
+                                      ? FontWeight.w600
+                                      : null,
+                            ),
                       ),
                     ],
                   ),
@@ -180,7 +303,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
                   onPressed: () => setState(() {
                     _focusedMonth = DateTime(today.year, today.month);
@@ -188,11 +311,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   }),
                   child: const Text('Today'),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 2),
                 IconButton(
-                  tooltip: _viewMode == _CalendarViewMode.month
-                      ? 'Previous month'
-                      : 'Previous week',
+                  tooltip: 'Previous',
                   icon: const Icon(Icons.chevron_left_rounded),
                   onPressed: () => setState(() {
                     if (_viewMode == _CalendarViewMode.month) {
@@ -200,18 +321,21 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         _focusedMonth.year,
                         _focusedMonth.month - 1,
                       );
-                    } else {
+                    } else if (_viewMode == _CalendarViewMode.week) {
                       _selectedDay =
                           _selectedDay.subtract(const Duration(days: 7));
+                      _focusedMonth =
+                          DateTime(_selectedDay.year, _selectedDay.month);
+                    } else {
+                      _selectedDay =
+                          _selectedDay.subtract(const Duration(days: 1));
                       _focusedMonth =
                           DateTime(_selectedDay.year, _selectedDay.month);
                     }
                   }),
                 ),
                 IconButton(
-                  tooltip: _viewMode == _CalendarViewMode.month
-                      ? 'Next month'
-                      : 'Next week',
+                  tooltip: 'Next',
                   icon: const Icon(Icons.chevron_right_rounded),
                   onPressed: () => setState(() {
                     if (_viewMode == _CalendarViewMode.month) {
@@ -219,8 +343,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         _focusedMonth.year,
                         _focusedMonth.month + 1,
                       );
-                    } else {
+                    } else if (_viewMode == _CalendarViewMode.week) {
                       _selectedDay = _selectedDay.add(const Duration(days: 7));
+                      _focusedMonth =
+                          DateTime(_selectedDay.year, _selectedDay.month);
+                    } else {
+                      _selectedDay = _selectedDay.add(const Duration(days: 1));
                       _focusedMonth =
                           DateTime(_selectedDay.year, _selectedDay.month);
                     }
@@ -228,35 +356,37 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            if (_viewMode != _CalendarViewMode.day) ...[
+              const SizedBox(height: 12),
 
-            // Weekday Header Row
-            Row(
-              children: const ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
-                  .map(
-                    (d) => Expanded(
-                      child: Center(
-                        child: Text(
-                          d,
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.6,
-                              ),
+              // Weekday Header Row
+              Row(
+                children: weekdays
+                    .map(
+                      (d) => Expanded(
+                        child: Center(
+                          child: Text(
+                            d,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.4,
+                                ),
+                          ),
                         ),
                       ),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 10),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 10),
 
-            if (_viewMode == _CalendarViewMode.month)
-              _buildMonthGrid(provider, aura, today)
-            else
-              _buildWeekStrip(provider, aura, today),
+              if (_viewMode == _CalendarViewMode.month)
+                _buildMonthGrid(provider, aura, today)
+              else
+                _buildWeekStrip(provider, aura, today),
+            ],
           ],
         ),
       ),
@@ -309,7 +439,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         crossAxisCount: 7,
         mainAxisSpacing: 6,
         crossAxisSpacing: 4,
-        childAspectRatio: 1.05,
+        childAspectRatio: 0.88,
       ),
       itemBuilder: (context, idx) {
         final dayNum = idx - leadingBlanks + 1;
@@ -331,9 +461,32 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final isSelected = _sameDay(date, _selectedDay);
     final isToday = _sameDay(date, today);
     final events = provider.eventsForDay(date);
+    final np = provider.nepaliCalendarPrefs;
+    final bs = np.displayMode == CalendarDisplayMode.gregorianOnly
+        ? null
+        : NepaliCalendarService.tryAdToBs(date).value;
+    final festivals = np.showFestivals
+        ? NepaliFestivalsDatabase.festivalsForAdDate(date)
+        : const <NepaliFestival>[];
+    final hasFestival = festivals.isNotEmpty;
     final hasOutlook = events.any((e) => e.source == TaskSource.outlook);
     final hasGoogle = events.any((e) => e.source == TaskSource.google);
     final hasLocal = events.any((e) => e.source == TaskSource.local);
+
+    final primaryDayText = np.displayMode == CalendarDisplayMode.nepaliOnly &&
+            bs != null
+        ? NepaliCalendarService.formatNumber(
+            bs.day,
+            useNepaliNumerals: np.useNepaliNumerals,
+          )
+        : '${date.day}';
+    final secondaryDayText = np.displayMode == CalendarDisplayMode.dual &&
+            bs != null
+        ? NepaliCalendarService.formatNumber(
+            bs.day,
+            useNepaliNumerals: np.useNepaliNumerals,
+          )
+        : null;
 
     return InkWell(
       borderRadius: BorderRadius.circular(14),
@@ -358,18 +511,33 @@ class _CalendarScreenState extends State<CalendarScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              '${date.day}',
+              primaryDayText,
               style: TextStyle(
+                fontSize: secondaryDayText != null ? 13 : 14,
                 fontWeight:
-                    isSelected || isToday ? FontWeight.w800 : FontWeight.w500,
+                    isSelected || isToday ? FontWeight.w800 : FontWeight.w600,
                 color: isSelected ? Colors.white : null,
               ),
             ),
-            if (events.isNotEmpty) ...[
-              const SizedBox(height: 4),
+            if (secondaryDayText != null)
+              Text(
+                secondaryDayText,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  height: 1.05,
+                  fontWeight: FontWeight.w600,
+                  color: isSelected
+                      ? Colors.white.withValues(alpha: 0.85)
+                      : aura.secondaryAccent.withValues(alpha: 0.85),
+                ),
+              ),
+            if (events.isNotEmpty || hasFestival) ...[
+              const SizedBox(height: 2),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
+                  if (hasFestival)
+                    _dot(isSelected ? Colors.amberAccent : Colors.amber),
                   if (hasGoogle)
                     _dot(
                       isSelected
@@ -463,6 +631,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 label: const Text('Add Event'),
               ),
               OutlinedButton.icon(
+                key: const ValueKey('calendar_nepali_settings_btn'),
+                onPressed: () => _showNepaliSettingsDialog(provider),
+                icon: const Icon(Icons.translate_rounded, size: 17),
+                label: Text(provider.nepaliCalendarPrefs.displayMode.shortLabel),
+              ),
+              OutlinedButton.icon(
                 onPressed: () {
                   if (provider.isSpeaking) {
                     provider.stopSpeaking();
@@ -482,7 +656,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
           ),
           const SizedBox(height: 16),
 
-          // View Mode Switcher (Month / Week) + Source Filter Strip
+          // View Mode Switcher (Month / Week / Day) + Source Filter Strip
           Row(
             children: [
               SegmentedButton<_CalendarViewMode>(
@@ -496,6 +670,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     value: _CalendarViewMode.week,
                     icon: Icon(Icons.calendar_view_week_rounded, size: 16),
                     label: Text('Week'),
+                  ),
+                  ButtonSegment(
+                    value: _CalendarViewMode.day,
+                    icon: Icon(Icons.calendar_view_day_rounded, size: 16),
+                    label: Text('Day'),
                   ),
                 ],
                 selected: {_viewMode},
@@ -559,30 +738,173 @@ class _CalendarScreenState extends State<CalendarScreen> {
           _buildCalendarSurface(provider, aura),
           const SizedBox(height: 22),
 
-          // Selected Day Agenda Header
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      DateFormat('EEEE, MMMM d').format(_selectedDay),
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      '${dayEvents.length} ${dayEvents.length == 1 ? 'event' : 'events'} scheduled',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+          // Selected Day Agenda Header (Dual AD / BS Date)
+          Builder(
+            builder: (context) {
+              final np = provider.nepaliCalendarPrefs;
+              final bsRes = NepaliCalendarService.tryAdToBs(_selectedDay);
+              final selectedFestivals = np.showFestivals
+                  ? NepaliFestivalsDatabase.festivalsForAdDate(_selectedDay)
+                  : const <NepaliFestival>[];
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              np.displayMode == CalendarDisplayMode.nepaliOnly &&
+                                      bsRes.isSupported
+                                  ? '${NepaliCalendarService.formatBsFull(bsRes.value!, useNepaliNumerals: np.useNepaliNumerals)} BS · ${bsRes.value!.weekdayNepali}'
+                                  : DateFormat('EEEE, MMMM d').format(_selectedDay),
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            if (np.displayMode == CalendarDisplayMode.dual &&
+                                bsRes.isSupported)
+                              Text(
+                                '${NepaliCalendarService.formatBsFull(bsRes.value!, useNepaliNumerals: np.useNepaliNumerals)} BS · ${bsRes.value!.weekdayNepali}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: aura.primaryAccent,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              )
+                            else if (np.displayMode ==
+                                    CalendarDisplayMode.nepaliOnly &&
+                                !bsRes.isSupported)
+                              Text(
+                                bsRes.error ?? 'Out of supported BS range',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            Text(
+                              '${dayEvents.length} ${dayEvents.length == 1 ? 'event' : 'events'} scheduled',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _showAddEventDialog,
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('New Event'),
+                      ),
+                    ],
+                  ),
+                  if (selectedFestivals.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    ...selectedFestivals.map((fest) {
+                      final remEnabled = np.enabledFestivalReminderIds
+                          .contains(fest.id);
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        color: Colors.amber.withValues(alpha: 0.10),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.celebration_rounded,
+                                    size: 18,
+                                    color: Colors.amber,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${fest.name} · ${fest.nepaliName}',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                              fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  Chip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      fest.category.label,
+                                      style: const TextStyle(fontSize: 10.5),
+                                    ),
+                                  ),
+                                  Chip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      '${DateFormat('MMM d, y').format(fest.adDate)} · ${fest.formattedBsDate(useNepaliNumerals: np.useNepaliNumerals)}',
+                                      style: const TextStyle(fontSize: 10.5),
+                                    ),
+                                  ),
+                                  if (!fest.verified)
+                                    const Chip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        'Unconfirmed future date',
+                                        style: TextStyle(fontSize: 10.5),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                fest.description,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(height: 1.4),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Community/Region: ${fest.community} (${fest.region})\nSource: ${fest.source}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(height: 1.35),
+                              ),
+                              if (fest.verified) ...[
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FilterChip(
+                                    avatar: Icon(
+                                      remEnabled
+                                          ? Icons.notifications_active_rounded
+                                          : Icons.notifications_none_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      remEnabled
+                                          ? 'Reminder active (${np.festivalReminderDaysBefore}d before)'
+                                          : 'Remind me before ${fest.name}',
+                                    ),
+                                    selected: remEnabled,
+                                    onSelected: (_) => provider
+                                        .toggleNepaliFestivalReminder(fest.id),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
                   ],
-                ),
-              ),
-              TextButton.icon(
-                onPressed: _showAddEventDialog,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('New Event'),
-              ),
-            ],
+                ],
+              );
+            },
           ),
           const SizedBox(height: 10),
 

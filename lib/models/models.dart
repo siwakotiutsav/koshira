@@ -101,6 +101,117 @@ class SubTask {
       );
 }
 
+/// Stable link metadata tying a calendar-derived [TodoItem] back to its
+/// source calendar event (Google Calendar, Outlook, Phone Calendar, or `.ics`)
+/// so repeated syncs never create duplicates and local completion stays
+/// preserved without modifying or deleting the external event.
+class CalendarTaskLink {
+  final String provider; // 'google', 'outlook', 'phone', 'ics', 'local'
+  final String accountId;
+  final String calendarId;
+  final String calendarName;
+  final String originalEventId;
+  final String recurrenceInstanceId;
+  final DateTime eventStartTime;
+  final DateTime eventEndTime;
+  final bool isAllDay;
+  final String location;
+  final bool isReadOnly;
+  final bool hasExternalReminder;
+  final DateTime lastSyncedAt;
+
+  const CalendarTaskLink({
+    required this.provider,
+    this.accountId = '',
+    this.calendarId = '',
+    this.calendarName = '',
+    required this.originalEventId,
+    required this.recurrenceInstanceId,
+    required this.eventStartTime,
+    required this.eventEndTime,
+    this.isAllDay = false,
+    this.location = '',
+    this.isReadOnly = true,
+    this.hasExternalReminder = true,
+    required this.lastSyncedAt,
+  });
+
+  String get providerDisplayName => switch (provider) {
+        'google' => 'Google Calendar',
+        'outlook' => 'Outlook',
+        'phone' => 'Phone Calendar',
+        'ics' => 'Calendar Feed',
+        _ => 'Koshira Calendar',
+      };
+
+  CalendarTaskLink copyWith({
+    String? provider,
+    String? accountId,
+    String? calendarId,
+    String? calendarName,
+    String? originalEventId,
+    String? recurrenceInstanceId,
+    DateTime? eventStartTime,
+    DateTime? eventEndTime,
+    bool? isAllDay,
+    String? location,
+    bool? isReadOnly,
+    bool? hasExternalReminder,
+    DateTime? lastSyncedAt,
+  }) =>
+      CalendarTaskLink(
+        provider: provider ?? this.provider,
+        accountId: accountId ?? this.accountId,
+        calendarId: calendarId ?? this.calendarId,
+        calendarName: calendarName ?? this.calendarName,
+        originalEventId: originalEventId ?? this.originalEventId,
+        recurrenceInstanceId:
+            recurrenceInstanceId ?? this.recurrenceInstanceId,
+        eventStartTime: eventStartTime ?? this.eventStartTime,
+        eventEndTime: eventEndTime ?? this.eventEndTime,
+        isAllDay: isAllDay ?? this.isAllDay,
+        location: location ?? this.location,
+        isReadOnly: isReadOnly ?? this.isReadOnly,
+        hasExternalReminder: hasExternalReminder ?? this.hasExternalReminder,
+        lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'provider': provider,
+        'accountId': accountId,
+        'calendarId': calendarId,
+        'calendarName': calendarName,
+        'originalEventId': originalEventId,
+        'recurrenceInstanceId': recurrenceInstanceId,
+        'eventStartTime': eventStartTime.toIso8601String(),
+        'eventEndTime': eventEndTime.toIso8601String(),
+        'isAllDay': isAllDay,
+        'location': location,
+        'isReadOnly': isReadOnly,
+        'hasExternalReminder': hasExternalReminder,
+        'lastSyncedAt': lastSyncedAt.toIso8601String(),
+      };
+
+  factory CalendarTaskLink.fromJson(Map<String, dynamic> json) =>
+      CalendarTaskLink(
+        provider: json['provider'] as String? ?? 'local',
+        accountId: json['accountId'] as String? ?? '',
+        calendarId: json['calendarId'] as String? ?? '',
+        calendarName: json['calendarName'] as String? ?? '',
+        originalEventId: json['originalEventId'] as String? ?? '',
+        recurrenceInstanceId: json['recurrenceInstanceId'] as String? ?? '',
+        eventStartTime: DateTime.parse(json['eventStartTime'] as String),
+        eventEndTime: DateTime.parse(json['eventEndTime'] as String),
+        isAllDay: json['isAllDay'] as bool? ?? false,
+        location: json['location'] as String? ?? '',
+        isReadOnly: json['isReadOnly'] as bool? ?? true,
+        hasExternalReminder: json['hasExternalReminder'] as bool? ?? true,
+        lastSyncedAt: json['lastSyncedAt'] != null
+            ? DateTime.parse(json['lastSyncedAt'] as String)
+            : DateTime.now(),
+      );
+}
+
 class TodoItem {
   final String id;
   final String title;
@@ -117,6 +228,7 @@ class TodoItem {
   final List<SubTask> subTasks;
   final TaskSource source;
   final String? externalId;
+  final CalendarTaskLink? calendarLink;
   final int estimatedMinutes;
   final DateTime createdAt;
   final DateTime? completedAt;
@@ -137,10 +249,16 @@ class TodoItem {
     this.subTasks = const [],
     this.source = TaskSource.local,
     this.externalId,
+    this.calendarLink,
     this.estimatedMinutes = 25,
     required this.createdAt,
     this.completedAt,
   });
+
+  bool get isCalendarDerived => calendarLink != null;
+
+  String get calendarProviderLabel =>
+      calendarLink?.providerDisplayName ?? source.label;
 
   int get completedSubTaskCount =>
       subTasks.where((s) => s.isCompleted).length;
@@ -174,6 +292,7 @@ class TodoItem {
     List<SubTask>? subTasks,
     TaskSource? source,
     String? externalId,
+    CalendarTaskLink? calendarLink,
     int? estimatedMinutes,
     DateTime? createdAt,
     DateTime? completedAt,
@@ -195,6 +314,7 @@ class TodoItem {
       subTasks: subTasks ?? this.subTasks,
       source: source ?? this.source,
       externalId: externalId ?? this.externalId,
+      calendarLink: calendarLink ?? this.calendarLink,
       estimatedMinutes: estimatedMinutes ?? this.estimatedMinutes,
       createdAt: createdAt ?? this.createdAt,
       completedAt:
@@ -218,6 +338,7 @@ class TodoItem {
         'subTasks': subTasks.map((s) => s.toJson()).toList(),
         'source': source.name,
         'externalId': externalId,
+        'calendarLink': calendarLink?.toJson(),
         'estimatedMinutes': estimatedMinutes,
         'createdAt': createdAt.toIso8601String(),
         'completedAt': completedAt?.toIso8601String(),
@@ -275,6 +396,11 @@ class TodoItem {
         orElse: () => TaskSource.local,
       ),
       externalId: json['externalId'] as String?,
+      calendarLink: json['calendarLink'] is Map<String, dynamic>
+          ? CalendarTaskLink.fromJson(
+              json['calendarLink'] as Map<String, dynamic>,
+            )
+          : null,
       estimatedMinutes: json['estimatedMinutes'] as int? ?? 25,
       createdAt: json['createdAt'] != null
           ? DateTime.parse(json['createdAt'] as String)

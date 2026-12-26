@@ -7,6 +7,7 @@ import '../config/app_config.dart';
 import '../models/models.dart';
 import '../services/ai_assistant_service.dart';
 import '../services/calendar_sync_service.dart';
+import '../services/calendar_task_sync_engine.dart';
 import '../services/device_bridge.dart';
 import '../services/device_calendar_service.dart';
 import '../services/gemini_chat_service.dart';
@@ -75,9 +76,11 @@ class AuraProvider extends ChangeNotifier {
   bool _isSyncingCalendar = false;
   String _syncStatusMessage = 'Ready · Sync phone calendars or paste private .ics URL';
   bool _isLoadingWeather = false;
+  bool _showCalendarEventsInTasks = true;
   IcsFeedConfig _icsFeedConfig = const IcsFeedConfig();
   DeviceCalendarSyncConfig _deviceCalendarConfig =
       const DeviceCalendarSyncConfig();
+  NepaliCalendarPrefs _nepaliCalendarPrefs = const NepaliCalendarPrefs();
   Timer? _icsRefreshTimer;
   VoiceCalibrationProfile _voiceCalibration = const VoiceCalibrationProfile();
   KoshiraVadVoiceSession? _activeVadSession;
@@ -165,8 +168,10 @@ class AuraProvider extends ChangeNotifier {
   bool get isSyncingCalendar => _isSyncingCalendar;
   String get syncStatusMessage => _syncStatusMessage;
   bool get isLoadingWeather => _isLoadingWeather;
+  bool get showCalendarEventsInTasks => _showCalendarEventsInTasks;
   IcsFeedConfig get icsFeedConfig => _icsFeedConfig;
   DeviceCalendarSyncConfig get deviceCalendarConfig => _deviceCalendarConfig;
+  NepaliCalendarPrefs get nepaliCalendarPrefs => _nepaliCalendarPrefs;
   DateTime? get lastCalendarSyncAt {
     final candidates = <DateTime>[
       if (_deviceCalendarConfig.lastSyncedAt != null)
@@ -683,6 +688,8 @@ class AuraProvider extends ChangeNotifier {
           prefs['focusSeconds'] as int? ?? (_focusMinutesToday * 60);
       _focusTasksCompletedToday = prefs['focusTasksCompleted'] as int? ?? 0;
       _skipFloatingOverlay = prefs['skipFloatingOverlay'] as bool? ?? false;
+      _showCalendarEventsInTasks =
+          prefs['showCalendarEventsInTasks'] as bool? ?? true;
     }
 
     // Start with a clean workspace — do not auto-create sample projects/lists.
@@ -779,6 +786,11 @@ class AuraProvider extends ChangeNotifier {
     final savedDevCal = await _storage.loadDeviceCalendarConfig();
     if (savedDevCal != null) {
       _deviceCalendarConfig = DeviceCalendarSyncConfig.fromJson(savedDevCal);
+    }
+
+    final savedNepali = await _storage.loadNepaliCalendarPrefs();
+    if (savedNepali != null) {
+      _nepaliCalendarPrefs = NepaliCalendarPrefs.fromJson(savedNepali);
     }
 
     final savedCal = await _storage.loadVoiceCalibration();
@@ -890,10 +902,15 @@ class AuraProvider extends ChangeNotifier {
       _habits = [];
     }
 
+    if (_events.isNotEmpty) {
+      _reconcileCalendarDerivedTasks();
+    }
+
     if (_todos.isNotEmpty ||
         _events.isNotEmpty ||
         _habits.isNotEmpty ||
-        _alarms.isNotEmpty) {
+        _alarms.isNotEmpty ||
+        _nepaliCalendarPrefs.enabledFestivalReminderIds.isNotEmpty) {
       _refreshSmartReminders();
     }
   }
@@ -903,9 +920,25 @@ class AuraProvider extends ChangeNotifier {
   bool _isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  /// Projects all connected external calendar events (Google, Outlook, Phone
+  /// Calendar, `.ics`) into linked tasks in [_todos] while preserving local
+  /// completion state, notes, priority, and subtasks.
+  void _reconcileCalendarDerivedTasks({DateTime? now}) {
+    _todos = CalendarTaskSyncEngine.reconcile(
+      existingTodos: _todos,
+      calendarEvents: _events,
+      now: now,
+    );
+  }
+
+  /// Active task list honoring the `"Show calendar events in task list"` toggle.
+  List<TodoItem> get visibleTodos => _showCalendarEventsInTasks
+      ? List.unmodifiable(_todos)
+      : _todos.where((t) => !t.isCalendarDerived).toList();
+
   List<TodoItem> get myDayTodos {
     final now = DateTime.now();
-    return _todos
+    return visibleTodos
         .where((t) =>
             t.inMyDay || (t.dueDate != null && _isSameDay(t.dueDate!, now)))
         .toList()
@@ -913,20 +946,109 @@ class AuraProvider extends ChangeNotifier {
   }
 
   List<TodoItem> get importantTodos =>
-      _todos.where((t) => t.isImportant && !t.isCompleted).toList()
+      visibleTodos.where((t) => t.isImportant && !t.isCompleted).toList()
         ..sort(_compareTodos);
 
   List<TodoItem> get plannedTodos =>
-      _todos.where((t) => t.dueDate != null).toList()
+      visibleTodos.where((t) => t.dueDate != null).toList()
         ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+
+  List<TodoItem> get koshiraOnlyTodos =>
+      _todos.where((t) => !t.isCalendarDerived).toList()..sort(_compareTodos);
 
   List<TodoItem> get calendarSyncedTodos => _todos
       .where((t) =>
+          t.isCalendarDerived ||
           t.source == TaskSource.outlook ||
           t.source == TaskSource.google ||
           t.listId == 'from_calendars')
       .toList()
     ..sort(_compareTodos);
+
+  List<TodoItem> get googleCalendarTodos => _todos
+      .where((t) =>
+          t.isCalendarDerived &&
+          (t.source == TaskSource.google || t.calendarLink?.provider == 'google'))
+      .toList()
+    ..sort(_compareTodos);
+
+  List<TodoItem> get outlookCalendarTodos => _todos
+      .where((t) =>
+          t.isCalendarDerived &&
+          (t.source == TaskSource.outlook ||
+              t.calendarLink?.provider == 'outlook'))
+      .toList()
+    ..sort(_compareTodos);
+
+  List<TodoItem> get phoneCalendarTodos => _todos
+      .where(
+          (t) => t.isCalendarDerived && t.calendarLink?.provider == 'phone')
+      .toList()
+    ..sort(_compareTodos);
+
+  List<TodoItem> get upcomingTodos {
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    return visibleTodos
+        .where((t) =>
+            !t.isCompleted &&
+            t.dueDate != null &&
+            !t.dueDate!.isBefore(startOfToday))
+        .toList()
+      ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+  }
+
+  List<TodoItem> get completedTodos =>
+      visibleTodos.where((t) => t.isCompleted).toList()..sort(_compareTodos);
+
+  Future<void> setShowCalendarEventsInTasks(bool show) async {
+    if (_showCalendarEventsInTasks == show) return;
+    _showCalendarEventsInTasks = show;
+    notifyListeners();
+    await _persistPrefs();
+    unawaited(syncHomeWidgets());
+  }
+
+  Future<void> updateNepaliCalendarPrefs(NepaliCalendarPrefs next) async {
+    _nepaliCalendarPrefs = next;
+    _refreshSmartReminders();
+    notifyListeners();
+    await _storage.saveNepaliCalendarPrefs(_nepaliCalendarPrefs.toJson());
+    await _storage.saveReminders(_reminders.map((r) => r.toJson()).toList());
+  }
+
+  Future<void> toggleNepaliFestivalReminder(String festivalId) async {
+    final current =
+        List<String>.from(_nepaliCalendarPrefs.enabledFestivalReminderIds);
+    if (current.contains(festivalId)) {
+      current.remove(festivalId);
+    } else {
+      current.add(festivalId);
+    }
+    await updateNepaliCalendarPrefs(
+      _nepaliCalendarPrefs.copyWith(enabledFestivalReminderIds: current),
+    );
+  }
+
+  /// Finds the original [CalendarEvent] linked to a calendar-derived task.
+  CalendarEvent? findLinkedCalendarEvent(TodoItem task) {
+    final origId = task.calendarLink?.originalEventId ?? task.externalId;
+    if (origId == null || origId.isEmpty) return null;
+    for (final e in _events) {
+      if (e.id == origId) return e;
+    }
+    return null;
+  }
+
+  /// Manually reconciles external events (e.g. after importing or editing
+  /// external events in tests or sync flows) and persists linked tasks.
+  Future<void> syncCalendarEventsToTasks({DateTime? now}) async {
+    _reconcileCalendarDerivedTasks(now: now);
+    _refreshSmartReminders();
+    notifyListeners();
+    await _persistTodos();
+    unawaited(syncHomeWidgets());
+  }
 
   List<TodoItem> todosForList(String listId) =>
       _todos.where((t) => t.listId == listId).toList()..sort(_compareTodos);
@@ -1234,7 +1356,10 @@ class AuraProvider extends ChangeNotifier {
       source: source,
     );
     _events.add(evt);
-    if (alsoAddToTodos) {
+    if (evt.source != TaskSource.local || evt.isDeviceCalendar || evt.isReadOnly) {
+      _reconcileCalendarDerivedTasks();
+      await _persistTodos();
+    } else if (alsoAddToTodos) {
       await convertEventToTodo(evt);
     }
     notifyListeners();
@@ -1372,7 +1497,10 @@ class AuraProvider extends ChangeNotifier {
             'Synced ${fetched.length} phone calendar event(s) at ${DateFormat('h:mm a').format(now)}',
       );
       _syncStatusMessage = _deviceCalendarConfig.lastStatus;
+      _reconcileCalendarDerivedTasks(now: now);
+      _refreshSmartReminders();
       await _persistEvents();
+      await _persistTodos();
       await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
       unawaited(syncHomeWidgets());
       return fetched.length;
@@ -1466,7 +1594,10 @@ class AuraProvider extends ChangeNotifier {
         cachedEventCount: fetched.length,
       );
       _syncStatusMessage = statusText;
+      _reconcileCalendarDerivedTasks();
+      _refreshSmartReminders();
       await _persistEvents();
+      await _persistTodos();
       await _storage.saveIcsFeedConfig(_icsFeedConfig.toJson());
       unawaited(syncHomeWidgets());
       return fetched.length;
@@ -1518,6 +1649,8 @@ class AuraProvider extends ChangeNotifier {
         _syncStatusMessage = icsCount > 0
             ? '${result.message} · $icsCount .ics events'
             : result.message;
+        _reconcileCalendarDerivedTasks();
+        _refreshSmartReminders();
         await _persistEvents();
         await _persistTodos();
         await _storage.saveOAuth(_oauth.toJson());
@@ -3719,6 +3852,7 @@ class AuraProvider extends ChangeNotifier {
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
       'skipFloatingOverlay': _skipFloatingOverlay,
+      'showCalendarEventsInTasks': _showCalendarEventsInTasks,
     });
     _scheduleCloudPush();
   }
@@ -3807,6 +3941,7 @@ class AuraProvider extends ChangeNotifier {
       'focusTasksCompleted': _focusTasksCompletedToday,
       'autoCloudSync': _autoCloudSync,
       'skipFloatingOverlay': _skipFloatingOverlay,
+      'showCalendarEventsInTasks': _showCalendarEventsInTasks,
     });
   }
 
@@ -3958,6 +4093,7 @@ class AuraProvider extends ChangeNotifier {
       briefingConfig: _briefingConfig,
       weather: _weather,
       useFahrenheit: _useFahrenheit,
+      nepaliCalendarPrefs: _nepaliCalendarPrefs,
     );
   }
 
@@ -4916,6 +5052,7 @@ class AuraProvider extends ChangeNotifier {
     snapshot['quietHours'] = _quietHours.toJson();
     snapshot['icsFeedConfig'] = _icsFeedConfig.toJson();
     snapshot['deviceCalendarConfig'] = _deviceCalendarConfig.toJson();
+    snapshot['nepaliCalendarPrefs'] = _nepaliCalendarPrefs.toJson();
     snapshot['voiceCalibration'] = _voiceCalibration.toJson();
     return const JsonEncoder.withIndent('  ').convert(snapshot);
   }
@@ -4983,6 +5120,12 @@ class AuraProvider extends ChangeNotifier {
           decoded['deviceCalendarConfig'] as Map<String, dynamic>,
         );
         await _storage.saveDeviceCalendarConfig(_deviceCalendarConfig.toJson());
+      }
+      if (decoded['nepaliCalendarPrefs'] is Map<String, dynamic>) {
+        _nepaliCalendarPrefs = NepaliCalendarPrefs.fromJson(
+          decoded['nepaliCalendarPrefs'] as Map<String, dynamic>,
+        );
+        await _storage.saveNepaliCalendarPrefs(_nepaliCalendarPrefs.toJson());
       }
       if (decoded['voiceCalibration'] is Map<String, dynamic>) {
         _voiceCalibration = VoiceCalibrationProfile.fromJson(

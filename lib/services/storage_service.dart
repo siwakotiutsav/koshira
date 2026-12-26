@@ -30,6 +30,7 @@ class StorageService {
   static const _kIcsFeedConfig = 'koshira_ics_feed_config_v5';
   static const _kVoiceCalibration = 'koshira_voice_calibration_v5';
   static const _kDeviceCalendarConfig = 'koshira_device_calendar_v52';
+  static const _kNepaliCalendarPrefs = 'koshira_nepali_calendar_prefs_v53';
 
   SharedPreferences? _prefs;
 
@@ -208,4 +209,9 @@ class StorageService {
       saveJson(_kDeviceCalendarConfig, data);
   Future<Map<String, dynamic>?> loadDeviceCalendarConfig() async =>
       (await loadJson(_kDeviceCalendarConfig)) as Map<String, dynamic>?;
+
+  Future<void> saveNepaliCalendarPrefs(Map<String, dynamic> data) =>
+      saveJson(_kNepaliCalendarPrefs, data);
+  Future<Map<String, dynamic>?> loadNepaliCalendarPrefs() async =>
+      (await loadJson(_kNepaliCalendarPrefs)) as Map<String, dynamic>?;
 }

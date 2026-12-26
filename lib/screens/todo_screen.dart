@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
+import '../services/nepali_calendar_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/account_profile_sheet.dart';
+import '../widgets/nepali_date_picker_dialog.dart';
 import '../widgets/shared_widgets.dart';
 import 'reminders_screen.dart';
 import 'todo_wizard_screen.dart';
@@ -26,6 +29,7 @@ class TodoScreen extends StatefulWidget {
 class _TodoScreenState extends State<TodoScreen> {
   String _selectedView = 'my_day';
   String _searchQuery = '';
+  bool _hideCompleted = false;
 
   void _openWizard() {
     Navigator.of(context).push(
@@ -86,25 +90,44 @@ class _TodoScreenState extends State<TodoScreen> {
       'my_day' => provider.myDayTodos,
       'important' => provider.importantTodos,
       'planned' => provider.plannedTodos,
+      'koshira_only' => provider.koshiraOnlyTodos,
       'from_calendars' => provider.calendarSyncedTodos,
-      'all' => provider.todos,
+      'google_calendar' => provider.googleCalendarTodos,
+      'outlook_calendar' => provider.outlookCalendarTodos,
+      'phone_calendar' => provider.phoneCalendarTodos,
+      'upcoming' => provider.upcomingTodos,
+      'completed' => provider.completedTodos,
+      'all' => provider.visibleTodos,
       _ => provider.todosForList(_selectedView),
     };
 
+    final byCompletion = (_hideCompleted && _selectedView != 'completed')
+        ? visibleTodos.where((t) => !t.isCompleted).toList()
+        : visibleTodos;
+
     final filtered = _searchQuery.trim().isEmpty
-        ? visibleTodos
-        : visibleTodos
+        ? byCompletion
+        : byCompletion
             .where((t) =>
                 t.title.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-                t.notes.toLowerCase().contains(_searchQuery.toLowerCase()))
+                t.notes.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+                (t.calendarLink?.location ?? '')
+                    .toLowerCase()
+                    .contains(_searchQuery.toLowerCase()))
             .toList();
 
     final viewTitle = switch (_selectedView) {
       'my_day' => 'My Day',
       'important' => 'Important',
       'planned' => 'Planned',
-      'from_calendars' => 'From Outlook & Google',
-      'all' => 'All Tasks',
+      'koshira_only' => 'Koshira Tasks',
+      'from_calendars' => 'Calendar Events',
+      'google_calendar' => 'Google Calendar',
+      'outlook_calendar' => 'Outlook',
+      'phone_calendar' => 'Phone Calendar',
+      'upcoming' => 'Upcoming',
+      'completed' => 'Completed',
+      'all' => 'All Tasks & Events',
       _ => provider.lists
           .firstWhere(
             (l) => l.id == _selectedView,
@@ -279,8 +302,27 @@ class _TodoScreenState extends State<TodoScreen> {
                               setState(() => _selectedView = 'planned'),
                         ),
                         _ViewChip(
-                          label: 'From Calendars',
-                          icon: Icons.sync_rounded,
+                          label: 'All',
+                          icon: Icons.inbox_rounded,
+                          count: provider.visibleTodos
+                              .where((t) => !t.isCompleted)
+                              .length,
+                          selected: _selectedView == 'all',
+                          onTap: () => setState(() => _selectedView = 'all'),
+                        ),
+                        _ViewChip(
+                          label: 'Koshira Only',
+                          icon: Icons.auto_awesome_rounded,
+                          count: provider.koshiraOnlyTodos
+                              .where((t) => !t.isCompleted)
+                              .length,
+                          selected: _selectedView == 'koshira_only',
+                          onTap: () =>
+                              setState(() => _selectedView = 'koshira_only'),
+                        ),
+                        _ViewChip(
+                          label: 'Calendar Events',
+                          icon: Icons.event_rounded,
                           count: provider.calendarSyncedTodos
                               .where((t) => !t.isCompleted)
                               .length,
@@ -290,13 +332,53 @@ class _TodoScreenState extends State<TodoScreen> {
                               setState(() => _selectedView = 'from_calendars'),
                         ),
                         _ViewChip(
-                          label: 'All Tasks',
-                          icon: Icons.inbox_rounded,
-                          count: provider.todos
+                          label: 'Google Calendar',
+                          icon: Icons.event_available_rounded,
+                          count: provider.googleCalendarTodos
                               .where((t) => !t.isCompleted)
                               .length,
-                          selected: _selectedView == 'all',
-                          onTap: () => setState(() => _selectedView = 'all'),
+                          selected: _selectedView == 'google_calendar',
+                          accent: aura.googleBadge,
+                          onTap: () => setState(
+                              () => _selectedView = 'google_calendar'),
+                        ),
+                        _ViewChip(
+                          label: 'Outlook',
+                          icon: Icons.mail_outline_rounded,
+                          count: provider.outlookCalendarTodos
+                              .where((t) => !t.isCompleted)
+                              .length,
+                          selected: _selectedView == 'outlook_calendar',
+                          accent: aura.outlookBadge,
+                          onTap: () => setState(
+                              () => _selectedView = 'outlook_calendar'),
+                        ),
+                        _ViewChip(
+                          label: 'Phone Calendar',
+                          icon: Icons.phone_android_rounded,
+                          count: provider.phoneCalendarTodos
+                              .where((t) => !t.isCompleted)
+                              .length,
+                          selected: _selectedView == 'phone_calendar',
+                          accent: Colors.teal,
+                          onTap: () => setState(
+                              () => _selectedView = 'phone_calendar'),
+                        ),
+                        _ViewChip(
+                          label: 'Upcoming',
+                          icon: Icons.upcoming_rounded,
+                          count: provider.upcomingTodos.length,
+                          selected: _selectedView == 'upcoming',
+                          onTap: () =>
+                              setState(() => _selectedView = 'upcoming'),
+                        ),
+                        _ViewChip(
+                          label: 'Completed',
+                          icon: Icons.check_circle_outline_rounded,
+                          count: provider.completedTodos.length,
+                          selected: _selectedView == 'completed',
+                          onTap: () =>
+                              setState(() => _selectedView = 'completed'),
                         ),
                         ...provider.lists.map(
                           (list) => _ViewChip(
@@ -328,13 +410,25 @@ class _TodoScreenState extends State<TodoScreen> {
                     onOpenWizard: _openWizard,
                   ),
                   const SizedBox(height: 10),
-                  TextField(
-                    onChanged: (v) => setState(() => _searchQuery = v),
-                    decoration: const InputDecoration(
-                      hintText: 'Filter tasks or notes...',
-                      prefixIcon: Icon(Icons.search_rounded),
-                      isDense: true,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                          decoration: const InputDecoration(
+                            hintText: 'Filter tasks, events, or notes...',
+                            prefixIcon: Icon(Icons.search_rounded),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilterChip(
+                        label: const Text('Hide done'),
+                        selected: _hideCompleted,
+                        onSelected: (v) => setState(() => _hideCompleted = v),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -488,7 +582,13 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
           children: [
             Row(
               children: [
-                SourceBadge(source: task.source),
+                SourceBadge(
+                  source: task.source,
+                  isPhoneCalendar: task.calendarLink?.provider == 'phone',
+                  labelOverride: task.isCalendarDerived
+                      ? task.calendarLink?.providerDisplayName
+                      : null,
+                ),
                 const Spacer(),
                 IconButton(
                   icon: const Icon(Icons.timer_rounded),
@@ -500,14 +600,15 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                     widget.onJumpToFocus();
                   },
                 ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  color: Colors.redAccent,
-                  onPressed: () async {
-                    await provider.deleteTodo(task.id);
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                ),
+                if (!task.isCalendarDerived)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    color: Colors.redAccent,
+                    onPressed: () async {
+                      await provider.deleteTodo(task.id);
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                  ),
               ],
             ),
             const SizedBox(height: 8),
@@ -515,11 +616,111 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
               task.title,
               style: Theme.of(context).textTheme.headlineSmall,
             ),
-            const SizedBox(height: 12),
+            if (task.isCalendarDerived) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: aura.primaryAccent.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: aura.glassBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.event_note_rounded,
+                          size: 16,
+                          color: aura.primaryAccent,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Original Calendar Event (Read-Only)',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      task.calendarLink!.isAllDay
+                          ? '${NepaliCalendarService.formatDateForPrefs(task.calendarLink!.eventStartTime, provider.nepaliCalendarPrefs)} · All Day'
+                          : '${NepaliCalendarService.formatDateForPrefs(task.calendarLink!.eventStartTime, provider.nepaliCalendarPrefs, includeTime: true)} – ${DateFormat('h:mm a').format(task.calendarLink!.eventEndTime)}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (task.calendarLink!.calendarName.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Calendar: ${task.calendarLink!.calendarName}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                    if (task.calendarLink!.location.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Location: ${task.calendarLink!.location}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Text(
+                      'Marking complete or editing notes/priority below stays local to Koshira and never modifies or cancels the external calendar event.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final uri = task.source == TaskSource.outlook
+                                ? Uri.parse('https://outlook.live.com/calendar/')
+                                : Uri.parse('https://calendar.google.com/');
+                            await launchUrl(
+                              uri,
+                              mode: LaunchMode.externalApplication,
+                            );
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                          label: Text(
+                            'Open in ${task.calendarLink!.providerDisplayName}',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Koshira Task Details (Local)',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ],
+            const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
+                FilterChip(
+                  label: Text(task.isCompleted ? 'Completed' : 'Mark Complete'),
+                  avatar: Icon(
+                    task.isCompleted
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 16,
+                  ),
+                  selected: task.isCompleted,
+                  onSelected: (_) => provider.toggleTodoCompleted(task.id),
+                ),
                 FilterChip(
                   label: const Text('My Day'),
                   avatar: const Icon(Icons.wb_sunny_rounded, size: 16),
@@ -533,37 +734,42 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                   selected: task.isImportant,
                   onSelected: (_) => provider.toggleTodoImportant(task.id),
                 ),
-                ActionChip(
-                  avatar: const Icon(Icons.event_rounded, size: 16),
-                  label: Text(
-                    task.dueDate != null
-                        ? DateFormat('MMM d · h:mm a').format(task.dueDate!)
-                        : 'Set Due Date',
+                if (!task.isCalendarDerived)
+                  ActionChip(
+                    avatar: const Icon(Icons.event_rounded, size: 16),
+                    label: Text(
+                      task.dueDate != null
+                          ? NepaliCalendarService.formatDateForPrefs(
+                              task.dueDate!,
+                              provider.nepaliCalendarPrefs,
+                              includeTime: true,
+                            )
+                          : 'Set Due Date (AD / BS)',
+                    ),
+                    onPressed: () async {
+                      final d = await showKoshiraDatePicker(
+                        context: context,
+                        initialDate: task.dueDate ?? DateTime.now(),
+                        prefs: provider.nepaliCalendarPrefs,
+                      );
+                      if (d == null || !context.mounted) return;
+                      final t = await showTimePicker(
+                        context: context,
+                        initialTime: TimeOfDay.fromDateTime(
+                          task.dueDate ?? DateTime.now(),
+                        ),
+                      );
+                      final combined = DateTime(
+                        d.year,
+                        d.month,
+                        d.day,
+                        t?.hour ?? 9,
+                        t?.minute ?? 0,
+                      );
+                      await provider
+                          .updateTodo(task.copyWith(dueDate: combined));
+                    },
                   ),
-                  onPressed: () async {
-                    final d = await showDatePicker(
-                      context: context,
-                      initialDate: task.dueDate ?? DateTime.now(),
-                      firstDate: DateTime.now().subtract(const Duration(days: 30)),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
-                    );
-                    if (d == null || !context.mounted) return;
-                    final t = await showTimePicker(
-                      context: context,
-                      initialTime: TimeOfDay.fromDateTime(
-                        task.dueDate ?? DateTime.now(),
-                      ),
-                    );
-                    final combined = DateTime(
-                      d.year,
-                      d.month,
-                      d.day,
-                      t?.hour ?? 9,
-                      t?.minute ?? 0,
-                    );
-                    await provider.updateTodo(task.copyWith(dueDate: combined));
-                  },
-                ),
               ],
             ),
             const SizedBox(height: 16),
