@@ -25,7 +25,8 @@ Visit the [GitHub Releases Page](https://github.com/siwakotiutsav/koshira/releas
 
 ## Highlights
 - **Clean 5-Tab Navigation (`Home` · `Tasks` · `Calendar` · `Focus` · `Settings`):** Focused, uncluttered workspace — **Home** (Live Weather, **Weather + Tasks Morning Briefing** with instant **Speak ↔ Stop** toggle & Quiet-Hour/Silent-DND awareness, and today's overview), **Tasks** (100% Koshira-owned with zero preloaded wizard tasks), **Calendar** (Koshira events + zero-login native Device Calendars + read-only `.ics` feeds), **Focus** (unified **Research Mode** + **Hard Lock Detox** with Auto-Link, 5m/15m breaks, 1-tap reflections & **Android Restricted Settings Guided Helper**), and **Settings**.
-- **Zero-Login Calendar Sync (Native Device Calendars + Private `.ics`):** On Android, grant calendar permission once in **Settings → Calendar Sync** to toggle Google, Outlook, Exchange, and local phone calendars directly with zero OAuth login. On every platform (Windows, macOS, Linux, Android, iOS), also paste private Google/Outlook `.ics` URLs — imported events stay clearly badged while Koshira tasks and events remain 100% Koshira-owned.
+- **Zero-Login Calendar Sync + Unified Calendar-to-Task Integration:** On Android, grant calendar permission once in **Settings → Calendar Sync** to toggle Google, Outlook, Exchange, and local phone calendars directly with zero OAuth login, or paste private Google/Outlook `.ics` URLs on any platform. Connected calendar events automatically appear as linked native tasks in Koshira's Task List (with source filters, cross-source deduplication, local completion state that never modifies external events, and a toggle to hide them from Tasks while keeping Schedule intact).
+- **Complete Nepali Bikram Sambat (BS) Calendar & Festivals:** Accurate offline AD ↔ BS conversion (`nepali_utils`, BS 1969–2250), **Dual (AD + BS)** / Gregorian-only / Nepali-only views, Nepali Devanagari numerals (`०–९`), BS date pickers for task creation, source-verified 2083 BS Nepali festivals & public holidays (*Nepal Rajpatra*), and opt-in festival reminders.
 - **Kokoro v5.1+ (Strict 2 Voices, NPU-First) & Instant Monotonic Stop:** Lightweight base installer using OS/NPU **Device Voice** (`flutter_tts`) by default, plus optional **On-Demand Studio Voice (Kokoro)** with **strictly 2 voices** (`af_heart` Female & `am_michael` Male), **NPU-first providers** (`NNAPI`, `QNN`, `DirectML`, `CoreML`, `CPU` last resort), parallel sentence streaming, **strictly zero silent fallback**, and a monotonic `speechEpoch` cancellation token so pressing **Stop** halts playback immediately and discards in-flight synthesis.
 - **SpanishLingo Offline Audio Pipeline for `"Hey Koshira"` (VAD + 1.2s Auto-Stop + Whisper `tiny.en` `int8`):** Adaptive Voice Activity Detection streams 16 kHz audio, auto-stops after ~1.2s of silence, and decodes offline on a background Whisper isolate — paired with 5-prompt voice calibration and a **Mic & Wake Sensitivity Slider** to reject TV/background chatter while respecting Quiet Hours and yielding to phone calls.
 - **Android Home-Screen Widgets (Wallpaper Widgets):** Four interactive, light/dark-aware native Android widgets — **Today's Tasks** (one-tap checkboxes + `+` quick-add), **Today's Agenda** (Device + `.ics` events with live `Synced` timestamp), **Research Focus** (live countdown + Start/Pause), and **Hard Lock Detox** (armed/active countdown + Start Lock).
@@ -66,6 +67,6 @@ flutter run
 
 To automatically build and publish a new release on GitHub:
 ```bash
-git tag v5.2.0
-git push origin v5.2.0
+git tag v5.3.0
+git push origin v5.3.0
 ```

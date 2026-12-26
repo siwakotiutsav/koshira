@@ -178,6 +178,15 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '5.3.0',
+      date: '2026-12-25',
+      highlights: [
+        'Added Unified Calendar-to-Task Integration: Google Calendar, Microsoft Outlook, Android Phone Calendar, and .ics events now automatically appear in Koshira\'s existing Task List as linked native task cards with subtle source badges, start–end times, locations, deduplication across phone & cloud mirrors, local completion preservation without altering external events, extended source filters, and a "Show calendar events in task list" setting.',
+        'Added Complete Nepali Bikram Sambat (BS) Calendar Support powered by nepali_utils (MIT, BS 1969–2250 verified Nepal Panchanga month lengths): Dual (AD primary + BS secondary), Gregorian-only, and Nepali-only display modes across Month/Week/Day views, English or Nepali Devanagari numerals (०–९), exact Nepali months (बैशाख–चैत) & weekdays.',
+        'Added 25 source-verified 2083 BS Nepali festivals & public holidays (Nepal Rajpatra Vol. 75, No. 67) with holiday classifications, concise cultural info cards, optional opt-in per-festival reminders, and Dual AD/BS date pickers for creating tasks in Bikram Sambat dates.',
+      ],
+    ),
+    ChangelogEntry(
       version: '5.2.0',
       date: '2026-12-25',
       highlights: [

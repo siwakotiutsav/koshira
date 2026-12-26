@@ -2,6 +2,19 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [5.3.0] - 2026-12-25
+### Unified Calendar-to-Task Integration & Complete Nepali Bikram Sambat Calendar Support
+- **Unified Calendar-to-Task Integration:**
+  - Google Calendar, Microsoft Outlook, Android Phone Calendar, and `.ics` events automatically appear as linked native task cards in Koshira's existing Task List with subtle source badges (`Google Calendar`, `Outlook`, `Phone Calendar`), time range / All Day indicator, and location.
+  - Deterministic identity & cross-source mirror deduplication (`CalendarTaskSyncEngine`) prevents duplicates across repeated syncs, updates rescheduled events in place, removes canceled events cleanly, and avoids duplicate reminders when external calendar reminders exist.
+  - Local completion state, personal notes, priority, importance, and subtasks persist across syncs — marking a calendar-derived task complete NEVER deletes or modifies the original external calendar event.
+  - Extended Task List filters (`All`, `Koshira Only`, `Calendar Events`, `Google Calendar`, `Outlook`, `Phone Calendar`, `Upcoming`, `Completed`, `Hide done`) plus a `"Show calendar events in task list"` toggle in Settings (keeping Schedule intact when disabled).
+- **Complete Nepali Bikram Sambat (BS) Calendar Support:**
+  - Accurate offline bidirectional AD ↔ BS conversion powered by `nepali_utils ^4.0.0` (MIT License, verified Nepal Panchanga variable month-length tables covering **BS 1969–2250** / ~AD 1912–2194).
+  - Supports **Dual (AD + BS — default)**, **Gregorian Only**, and **Nepali Only** modes across Month, Week, and Day views, with English (`0–9`) or Nepali Devanagari (`०–९`) numerals and exact Nepali months (`बैशाख`–`चैत`) & weekdays.
+  - Includes 25 source-verified **2083 BS** Nepali festivals & public holidays (*Nepal Rajpatra* Vol. 75, No. 67) with holiday classification badges, respectful cultural info cards, and strictly opt-in per-festival reminders.
+  - Added Dual **AD / BS Date Picker** in To-Do Wizard, Task Details, and Add Event so users can create tasks with Bikram Sambat dates stored seamlessly in standard Gregorian `DateTime`.
+
 ## [5.2.0] - 2026-12-25
 ### Android Restricted Settings Guided Helper, Zero-Login Native Device Calendar Sync, SpanishLingo VAD + 1.2s Auto-Stop Whisper Pipeline & Widget Freshness
 - **Android 13/14/15+ "Restricted Settings" Guided Helper (Overlay, Accessibility & Device Admin):**
