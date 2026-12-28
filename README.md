@@ -6,7 +6,7 @@
 
 **Daily Todo & AI Companion** · *Plan. Focus. Achieve.* · *Your AI Productivity Companion.*
 
-**Koshira** is a privacy-first, local-first purple-themed cross-platform **Daily Todo Manager**, **Koshira Productivity Assistant**, **Unified Calendar Coordinator**, **Focus Session Manager**, and **Morning Briefing** app built with Flutter for **Windows, Android, iOS, Linux, and macOS**.
+**Koshira** is a privacy-first, local-first cross-platform **Daily Todo Manager**, **Koshira Productivity Assistant**, **Unified Calendar & Nepali Patro Coordinator**, **True-Black AMOLED Research Mode**, and **Morning Briefing** app built with Flutter for **Windows, Android, iOS, Linux, and macOS**.
 
 ## Download Koshira (Latest GitHub Release)
 
@@ -24,9 +24,11 @@ Visit the [GitHub Releases Page](https://github.com/siwakotiutsav/koshira/releas
 | **iOS** | [Download Koshira-iOS-unsigned.ipa](https://github.com/siwakotiutsav/koshira/releases/latest/download/Koshira-iOS-unsigned.ipa) | Sign with your Apple Developer account (AltStore / Sideloadly / Xcode / TestFlight) |
 
 ## Highlights
-- **Clean 5-Tab Navigation (`Home` · `Tasks` · `Calendar` · `Focus` · `Settings`):** Focused, uncluttered workspace — **Home** (Live Weather, **Weather + Tasks Morning Briefing** with instant **Speak ↔ Stop** toggle & Quiet-Hour/Silent-DND awareness, and today's overview), **Tasks** (100% Koshira-owned with zero preloaded wizard tasks), **Calendar** (Koshira events + zero-login native Device Calendars + read-only `.ics` feeds), **Focus** (unified **Research Mode** + **Hard Lock Detox** with Auto-Link, 5m/15m breaks, 1-tap reflections & **Android Restricted Settings Guided Helper**), and **Settings**.
-- **Zero-Login Calendar Sync + Unified Calendar-to-Task Integration:** On Android, grant calendar permission once in **Settings → Calendar Sync** to toggle Google, Outlook, Exchange, and local phone calendars directly with zero OAuth login, or paste private Google/Outlook `.ics` URLs on any platform. Connected calendar events automatically appear as linked native tasks in Koshira's Task List (with source filters, cross-source deduplication, local completion state that never modifies external events, and a toggle to hide them from Tasks while keeping Schedule intact).
-- **Complete Nepali Bikram Sambat (BS) Calendar & Festivals:** Accurate offline AD ↔ BS conversion (`nepali_utils`, BS 1969–2250), **Dual (AD + BS)** / Gregorian-only / Nepali-only views, Nepali Devanagari numerals (`०–९`), BS date pickers for task creation, source-verified 2083 BS Nepali festivals & public holidays (*Nepal Rajpatra*), and opt-in festival reminders.
+- **Clean 5-Tab Navigation (`Home` · `Tasks` · `Calendar` · `Research` · `Settings`):** Focused, uncluttered workspace — **Home** (Live Weather, **Weather + Tasks Morning Briefing** with instant **Speak ↔ Stop** toggle, dismissible Sync onboarding banner, and today's overview), **Tasks** (100% Koshira-owned with zero preloaded wizard tasks), **Calendar** (authentic **Nepali Patro** grid + zero-login native Device Calendars + read-only `.ics` feeds), **Research** (true-black **AMOLED Research Mode** + **Hard Lock Detox** with Auto-Link, 5m/15m breaks, 1-tap reflections & **Android Restricted Settings Guided Helper**), and **Settings**.
+- **Color & Appearance Overhaul (Inspired by `siwakotiutsav.com.np`):** Choose **Classic (Light)**, **Dark**, or **Follow System** plus 10 curated palettes (**Classic**, **Imperial**, **Prism**, **Nebula**, **Forest**, **Ember**, **Arctic**, **Amber**, **Aurora**, and **Sakura**) with **live swatch preview cards** showing primary, accent, background, and text contrast (`Aa`) before applying.
+- **True-Black AMOLED Research Mode:** Fullscreen Research Mode renders on pure `#000000` with dim low-opacity typography, auto-fades controls after **5 seconds of inactivity** (tap anywhere to reveal), and applies **subtle periodic pixel-shifting** to prevent OLED burn-in.
+- **Privacy-First Local & File Sync (Zero Google Sign-In Required):** Removed Google Sign-In / OAuth login walls completely. Sync privately via **Same-Wi-Fi Auto-Sync** (mDNS local discovery + one-time **QR code / 6-digit PIN** pairing + OS secure key storage + authenticated-encrypted payloads + automatic rejection of unpaired devices + UUID/timestamp merge) and/or a **OneDrive / Shared Folder Sync File** (`koshira-sync.json`) with continuous watching, **atomic temp+rename writes**, last-synced status, and manual **Sync Now**.
+- **Authentic Nepali Bikram Sambat (Patro) Calendar & Festivals:** Crisp Patro grid borders, BS month/year prominently alongside AD, bold centered high-contrast primary dates with smaller corner secondary dates, traditional muted-red accents for **Saturdays (`शनिवार`)** and **Nepal Rajpatra** public holidays/festivals, accurate offline AD ↔ BS conversion (`nepali_utils`, BS 1969–2250), Nepali Devanagari numerals (`०–९`), BS date pickers, and opt-in festival reminders.
 - **Kokoro v5.1+ (Strict 2 Voices, NPU-First) & Instant Monotonic Stop:** Lightweight base installer using OS/NPU **Device Voice** (`flutter_tts`) by default, plus optional **On-Demand Studio Voice (Kokoro)** with **strictly 2 voices** (`af_heart` Female & `am_michael` Male), **NPU-first providers** (`NNAPI`, `QNN`, `DirectML`, `CoreML`, `CPU` last resort), parallel sentence streaming, **strictly zero silent fallback**, and a monotonic `speechEpoch` cancellation token so pressing **Stop** halts playback immediately and discards in-flight synthesis.
 - **SpanishLingo Offline Audio Pipeline for `"Hey Koshira"` (VAD + 1.2s Auto-Stop + Whisper `tiny.en` `int8`):** Adaptive Voice Activity Detection streams 16 kHz audio, auto-stops after ~1.2s of silence, and decodes offline on a background Whisper isolate — paired with 5-prompt voice calibration and a **Mic & Wake Sensitivity Slider** to reject TV/background chatter while respecting Quiet Hours and yielding to phone calls.
 - **Android Home-Screen Widgets (Wallpaper Widgets):** Four interactive, light/dark-aware native Android widgets — **Today's Tasks** (one-tap checkboxes + `+` quick-add), **Today's Agenda** (Device + `.ics` events with live `Synced` timestamp), **Research Focus** (live countdown + Start/Pause), and **Hard Lock Detox** (armed/active countdown + Start Lock).
@@ -36,19 +38,15 @@ Visit the [GitHub Releases Page](https://github.com/siwakotiutsav/koshira/releas
 - **Morning Briefing Notification & Smart Alarms (`Settings → Morning Briefing & Alarm Settings`):** Configure **wake-up time**, **briefing time**, and **days of operation** to receive (and optionally hear) **today's live weather and today's to-do list/tasks only** (Quiet-Hour & Silent/DND aware).
 - **6 Notification Types & Actions:** Supports **Task reminders**, **Meeting reminders**, **Habit reminders**, **Focus session start reminders**, **Morning briefing notifications**, and **Daily planning reminders** — complete with **Snooze**, **Mark Complete**, **Reschedule**, and **Quiet Hours**.
 - **Minimal Permissions & Strict On-Demand Microphone:** On first run, requests only genuinely required productivity permissions (*Notifications*, *Reminder Scheduling*, *Alarm Scheduling*) with clear explanations. **Microphone is never requested automatically** — it is only requested on-demand if you explicitly enable Voice Activation / Wake Phrases. Never requests full file system access or broad storage permissions.
-- **Privacy-First Local-First Architecture:** Zero developer-controlled cloud databases, zero central servers, zero telemetry, and no hosted public web instances. Your calendars, tasks, and Drive backups stay strictly inside your own Google/Microsoft accounts (plus local JSON export/import). See [PRIVACY.md](PRIVACY.md).
-- **One-Click Sign In with Google (Zero Manual Configuration):** Click **"Sign In with Google"** to authenticate immediately using embedded production OAuth credentials—users are never asked for an OAuth Client ID.
+- **Privacy-First Local-First Architecture:** Zero developer-controlled cloud databases, zero central servers, zero telemetry, zero Google/cloud login required, and no hosted public web instances. See [PRIVACY.md](PRIVACY.md).
 - **GitHub Releases-Only Application Update Manager (`Settings → Updates`):** Checks only public GitHub Releases version metadata and assets (*Check on startup / Daily / Weekly / Monthly / Manual only*) with *Release Notes*, *Changelog*, *Skip Version*, and *Remind Me Later*.
-- **AI-Assisted Focus Mode & Habit Streaks:** Switch between **Pomodoro Mode (25m)** and **Deep Work Blocks (50m / 90m)** with **Notification Suppression**, automatic **Break Reminders**, **7-day Habit Streaks**, and live **Task Completion Tracking**.
-- **Clean Workspace & Interactive 7-Slide Product Tour:** New users start with zero example clutter—guided by a swipeable purple-themed Product Tour and an 8-step Setup Wizard.
-- **MS To Do–Style Task Power + Smart To-Do Wizards & Advanced Recurrence:** Smart lists (**My Day**, **Important**, **Planned**, **From Outlook & Google**), expandable subtasks, natural-language quick-add, and flexible custom recurrence rules.
-- **Unified Outlook + Google Calendar Sync:** Real **Google Calendar v3 / Google Tasks** and **Microsoft Graph** sync, plus `.ics` import and custom calendar colors.
+- **Clean Workspace & Interactive 7-Slide Product Tour:** New users start with zero example clutter—guided by a swipeable Product Tour and Setup Wizard.
+- **MS To Do–Style Task Power + Smart To-Do Wizards & Advanced Recurrence:** Smart lists (**My Day**, **Important**, **Planned**, **Calendar Events**), expandable subtasks, natural-language quick-add, and flexible custom recurrence rules.
 
-## Connecting Your Google & Microsoft Accounts
-1. **Google (Calendar, Tasks & Drive Backups):** Simply click **Sign In with Google** on the Welcome screen, in **Profile**, or under **Settings → Sync**. Google opens in your browser, you approve access, and you return straight to Koshira—zero manual configuration required. All data stays strictly in your own Google account.
-2. **Microsoft Outlook & To Do:** Register a public client app in [Microsoft Entra / Azure Portal](https://portal.azure.com/), add `http://127.0.0.1` as a Mobile & Desktop redirect URI, grant `Calendars.Read` and `Tasks.Read` delegated permissions, paste the Application Client ID in **Koshira → Settings → Sync**, and click **Sign in with Microsoft**.
-
-*(Maintainers building custom forks can see [docs/GOOGLE_OAUTH_ALL_PLATFORMS.md](docs/GOOGLE_OAUTH_ALL_PLATFORMS.md).)*
+## Privacy-First Sync Across Devices
+1. **Same-Wi-Fi Auto-Sync:** Open **Settings → Sync** on both devices, tap **Show QR / 6-Digit PIN** on one device and **Enter PIN / QR** on the other. Koshira exchanges a 256-bit shared secret stored in OS secure storage, encrypts all LAN sync payloads, automatically rejects unpaired devices, and merges changes by UUID/timestamp whenever paired devices share Wi-Fi.
+2. **OneDrive / Shared Folder Sync File:** Open **Settings → Sync** and link a single `koshira-sync.json` file inside your local OneDrive (or Dropbox/Syncthing) folder. Koshira watches for updates continuously and performs atomic temp-file-and-rename writes so sync files never corrupt.
+3. **Zero-Login Calendars:** Connect Android Phone Calendars directly or paste private Google Calendar / Outlook `.ics` URLs in **Settings → Calendar Sync** — events automatically appear in both **Calendar** and **Tasks**.
 
 ## License, Anti-Theft & Security
 - **License:** [GNU General Public License v3.0 (GPL-3.0)](LICENSE) — Free to download and use directly from GitHub. Copyright belongs to **Utsav Siwakoti**.
@@ -67,6 +65,6 @@ flutter run
 
 To automatically build and publish a new release on GitHub:
 ```bash
-git tag v5.3.0
-git push origin v5.3.0
+git tag v5.4.0
+git push origin v5.4.0
 ```

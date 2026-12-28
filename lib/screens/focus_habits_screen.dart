@@ -1443,12 +1443,12 @@ class _FocusHabitsScreenState extends State<FocusHabitsScreen>
         children: [
           // Page Header
           Text(
-            'Focus · Research & Detox',
+            'Research Mode & Detox',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 4),
           Text(
-            'Unified Research Mode & Hard Lock Detox Mode side by side',
+            'True-black AMOLED Research Mode & Hard Lock Detox Mode',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),

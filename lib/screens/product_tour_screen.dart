@@ -39,7 +39,7 @@ class _ProductTourScreenState extends State<ProductTourScreen> {
       badge: 'WELCOME TO KOSHIRA',
       title: 'Koshira Overview',
       subtitle:
-          'Daily Todo & AI Companion — Plan. Focus. Achieve. Morning weather & agenda briefings, unified calendars, tasks, habits, Focus Mode, and a Productivity Assistant in one purple workspace.',
+          'Daily Todo & AI Companion — Plan. Research. Achieve. Morning weather & agenda briefings, unified calendars, tasks, habits, true-black AMOLED Research Mode, and a Productivity Assistant.',
       highlights: [
         'Privacy-first, local-first & GPL v3.0',
         'Dynamic purple themes & Material 3',
@@ -75,7 +75,7 @@ class _ProductTourScreenState extends State<ProductTourScreen> {
       badge: 'CONSISTENCY & FLOW',
       title: 'Habits and Reminders',
       subtitle:
-          'Track daily habits with 7-day streak pulses, stay locked in with the Pomodoro Focus timer, and get smart reminders that respect your Quiet Hours.',
+          'Track daily habits with 7-day streak pulses, stay locked in with the AMOLED Research Mode timer, and get smart reminders that respect your Quiet Hours.',
       highlights: [
         '7-day habit streaks & Pomodoro timer',
         'Task, meeting, habit & briefing alerts',
@@ -96,10 +96,10 @@ class _ProductTourScreenState extends State<ProductTourScreen> {
       icon: Icons.psychology_rounded,
     ),
     _TourSlideData(
-      badge: 'MORNING BRIEFING & FOCUS',
-      title: 'Briefings & Deep Focus',
+      badge: 'MORNING BRIEFING & RESEARCH',
+      title: 'Briefings & Research Mode',
       subtitle:
-          'Start every morning with a clean notification showing weather, meetings, tasks, habits, and overdue counts — then lock in with Pomodoro or Deep Work focus blocks.',
+          'Start every morning with a clean briefing showing weather and tasks — then lock in with battery-saving AMOLED Research Mode sessions.',
       highlights: [
         'Custom wake-up, briefing time & weekdays',
         '6 smart reminder types + Quiet Hours',

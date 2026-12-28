@@ -178,6 +178,17 @@ class ChangelogEntry {
 class UpdateService {
   static const List<ChangelogEntry> builtInChangelog = [
     ChangelogEntry(
+      version: '5.4.0',
+      date: '2026-12-28',
+      highlights: [
+        'Color & Appearance Overhaul inspired by siwakotiutsav.com.np: Classic (Light), Dark, and Follow System theme modes plus 10 curated palettes (Classic, Imperial, Prism, Nebula, Forest, Ember, Arctic, Amber, Aurora, Sakura) with live swatch preview cards showing primary, accent, background, and text contrast before applying.',
+        'Renamed Focus Mode → Research Mode everywhere and upgraded fullscreen Research Mode with a True AMOLED Battery-Saver: pure #000000 canvas, dim low-opacity typography, 5-second control auto-fade (tap anywhere to reveal), and periodic pixel-shifting to prevent OLED burn-in.',
+        'Removed Google Sign-In buttons and OAuth login flows from Welcome, Profile, Calendar Wizard, and Settings → Sync, replacing them with privacy-first Same-Wi-Fi Auto-Sync (mDNS discovery, one-time QR/6-digit PIN pairing, OS secure key storage, authenticated-encrypted payloads, automatic rejection of unpaired devices, UUID/timestamp merging) and OneDrive / Shared Folder Sync File (koshira-sync.json with continuous watching, atomic temp+rename writes, last-synced status & manual Sync Now).',
+        'Added clean, dismissible Sync Onboarding Banners on Home and Settings → Sync explaining Wi-Fi pairing and OneDrive file sync with a persisted "Got it / Don\'t show again" option.',
+        'Redesigned the Nepali Calendar (Patro) grid for readability and authenticity: crisp cell borders, prominent BS month/year header alongside AD, bold centered high-contrast primary dates with smaller corner secondary dates, and traditional muted-red accents for Saturdays (शनिवार) and Nepal Rajpatra public holidays/festivals.',
+      ],
+    ),
+    ChangelogEntry(
       version: '5.3.0',
       date: '2026-12-25',
       highlights: [

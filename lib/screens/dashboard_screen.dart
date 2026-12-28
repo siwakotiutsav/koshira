@@ -7,6 +7,7 @@ import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
 import '../widgets/account_profile_sheet.dart';
 import '../widgets/shared_widgets.dart';
+import '../widgets/sync_onboarding_banner.dart';
 import 'product_tour_screen.dart';
 import 'reminders_screen.dart';
 import 'todo_wizard_screen.dart';
@@ -306,13 +307,15 @@ class DashboardScreen extends StatelessWidget {
                 ),
                 const SizedBox(width: 2),
                 IconButton(
-                  tooltip: 'Account & Profile',
+                  tooltip: 'Device & Local Sync',
                   onPressed: () => showAccountProfileSheet(context),
                   icon: Icon(
-                    provider.userProfile.isSignedIn
-                        ? Icons.account_circle_rounded
-                        : Icons.account_circle_outlined,
-                    color: provider.userProfile.isSignedIn
+                    (provider.lanSyncConfig.pairedDevices.isNotEmpty ||
+                            provider.fileSyncConfig.isConfigured)
+                        ? Icons.sync_lock_rounded
+                        : Icons.devices_outlined,
+                    color: (provider.lanSyncConfig.pairedDevices.isNotEmpty ||
+                            provider.fileSyncConfig.isConfigured)
                         ? aura.primaryAccent
                         : null,
                   ),
@@ -448,7 +451,7 @@ class DashboardScreen extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: _HeroStatPill(
-                          label: 'Focus',
+                          label: 'Research',
                           value: '${provider.focusMinutesToday}m',
                         ),
                       ),
@@ -522,6 +525,14 @@ class DashboardScreen extends StatelessWidget {
 
             // Morning Briefing Card with Instant Play Button + Live Weather Tip
             _buildMorningBriefingSummaryCard(context, provider, aura),
+
+            if (!provider.syncOnboardingPrefs.dismissed) ...[
+              const SizedBox(height: 12),
+              SyncOnboardingBanner(
+                compact: true,
+                onOpenSyncSettings: onJumpToSettings,
+              ),
+            ],
 
             const SizedBox(height: 12),
 

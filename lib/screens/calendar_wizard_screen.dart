@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import '../services/device_calendar_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
-import '../widgets/google_setup_dialog.dart';
 
 /// Cross-Platform Calendar Setup Wizard: ICS import, Google/Outlook connect,
 /// live sync validation, custom calendar colors, and troubleshooting assistant.
@@ -54,55 +54,43 @@ END:VCALENDAR''';
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          // 1. Connect Google & Outlook
-          Text('1. Connect Cloud Calendars',
+          // 1. Zero-Login Device Calendar & Private .ics Sync
+          Text('1. Zero-Login Calendar Connections',
               style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 8),
           Card(
             child: Column(
               children: [
                 ListTile(
-                  leading: Icon(Icons.event_available_rounded,
+                  leading: Icon(Icons.phone_android_rounded,
                       color: Color(colors.googleColor)),
-                  title: const Text('Google Calendar & Tasks'),
+                  title: const Text('Phone / OS Calendar Provider'),
                   subtitle: Text(
-                    provider.oauth.googleConnected
-                        ? 'Connected (${provider.oauth.googleEmail})'
-                        : 'One-click Google Sign-In · Data stays in your Google account',
+                    DeviceCalendarService.isSupportedPlatform
+                        ? '${provider.deviceCalendarConfig.cachedEventCount} events synced directly from your phone\'s Google & Outlook calendars (zero OAuth)'
+                        : 'Available natively on Android; on desktop paste your private .ics URL in Settings → Calendar Sync.',
                   ),
-                  trailing: FilledButton.tonal(
-                    onPressed: () => handleGoogleSignInWithFriendlyPrompt(context),
-                    child: Text(
-                      provider.oauth.googleConnected ? 'Reconnect' : 'Connect',
-                    ),
-                  ),
+                  trailing: DeviceCalendarService.isSupportedPlatform
+                      ? FilledButton.tonal(
+                          onPressed: () =>
+                              provider.requestAndDiscoverDeviceCalendars(),
+                          child: const Text('Connect'),
+                        )
+                      : null,
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: Icon(Icons.mail_outline_rounded,
+                  leading: Icon(Icons.link_rounded,
                       color: Color(colors.outlookColor)),
-                  title: const Text('Microsoft Outlook Calendar'),
+                  title: const Text('Google & Outlook Private .ics Feeds'),
                   subtitle: Text(
-                    provider.oauth.outlookConnected
-                        ? 'Connected (${provider.oauth.outlookEmail})'
-                        : 'Optional · Connect your Microsoft Outlook account in Sync Settings',
+                    provider.icsFeedConfig.hasAnyFeed
+                        ? '${provider.icsFeedConfig.cachedEventCount} events cached locally · ${provider.icsFeedConfig.lastStatus}'
+                        : 'Paste your private Google Calendar or Outlook .ics URL in Settings → Calendar Sync.',
                   ),
                   trailing: FilledButton.tonal(
-                    onPressed: () async {
-                      final ok = await provider.connectOutlookAccount();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              ok
-                                  ? 'Outlook Calendar connected!'
-                                  : 'Open Sync Settings to link Microsoft Outlook or import an .ics file below.',
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                    child: const Text('Connect'),
+                    onPressed: () => provider.syncIcsFeedsNow(),
+                    child: const Text('Sync .ics'),
                   ),
                 ),
               ],

@@ -4,7 +4,6 @@ import '../models/models.dart';
 import '../services/weather_service.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
-import '../widgets/google_setup_dialog.dart';
 
 /// 8-Step Resumable First-Run Setup Wizard across Desktop & Mobile.
 class WelcomeSignInScreen extends StatefulWidget {
@@ -218,7 +217,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Your privacy-first purple workspace for unified Google & Outlook Calendars, smart To-Do Wizards, Morning Briefing notifications, Focus sessions, and the Koshira Productivity Assistant.',
+          'Your privacy-first local workspace for unified calendars, Nepali Bikram Sambat dates, smart To-Do Wizards, Morning Briefing notifications, AMOLED Research Mode, and encrypted device sync.',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.88),
@@ -297,39 +296,75 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Optional Calendar Sync',
+          'Privacy-First Sync (No Login Needed)',
           style: Theme.of(context)
               .textTheme
               .headlineSmall
               ?.copyWith(color: Colors.white),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Text(
-          'No account login is required to use Koshira. You can paste your private Google Calendar or Outlook .ics URL anytime in Settings → Calendar Sync, or optionally sign in with Google for Drive backups.',
-          style: TextStyle(color: Colors.white.withValues(alpha: 0.85)),
+          'Koshira never requires a Google or cloud account. Keep your data 100% local and sync privately across devices anytime in Settings → Sync:',
+          style: TextStyle(color: Colors.white.withValues(alpha: 0.88)),
         ),
-        const SizedBox(height: 16),
-        SizedBox(
+        const SizedBox(height: 14),
+        Container(
           width: double.infinity,
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF2E1065),
-            ),
-            onPressed: provider.isCloudSyncing
-                ? null
-                : () => handleGoogleSignInWithFriendlyPrompt(context),
-            icon: const Icon(Icons.g_mobiledata_rounded, size: 28),
-            label: Text(
-              provider.userProfile.isSignedIn
-                  ? 'Connected: ${provider.userProfile.email}'
-                  : 'Optional: Sign In with Google',
-            ),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.wifi_tethering_rounded, color: Colors.white, size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '1. Same-Wi-Fi Auto-Sync (Encrypted LAN)',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 4),
+              Text(
+                'Pair two devices once via QR code or 6-digit PIN. Koshira discovers peers via mDNS and syncs encrypted updates automatically.',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              SizedBox(height: 12),
+              Row(
+                children: [
+                  Icon(Icons.folder_copy_outlined, color: Colors.white, size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '2. OneDrive / Shared Folder Sync File',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 4),
+              Text(
+                'Point Koshira at a single koshira-sync.json file inside OneDrive or any synced folder for continuous cross-network syncing.',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 10),
         Text(
-          'Prefer zero login? Tap Next or Skip and paste your private Google/Outlook .ics URL in Settings → Calendar Sync.',
+          'Calendars sync zero-login via your phone calendar or private Google/Outlook .ics URLs.',
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.8),
             fontSize: 12,
@@ -532,7 +567,7 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
           title: const Text('Reminder Scheduling',
               style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
           subtitle: Text(
-            'Schedules Focus session reminders, habit nudges & due-date alerts',
+            'Schedules Research Mode reminders, habit nudges & due-date alerts',
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.76),
               fontSize: 12,
@@ -723,29 +758,44 @@ class _WelcomeSignInScreenState extends State<WelcomeSignInScreen> {
           runSpacing: 10,
           children: [
             ChoiceChip(
-              label: const Text('Purple Dynamic (Default)'),
-              selected: provider.dynamicAtmosphere &&
-                  provider.themeMode == ThemeMode.dark,
+              label: const Text('Follow System · Classic'),
+              selected: provider.themeMode == ThemeMode.system &&
+                  provider.activeAtmosphere == AuraAtmosphere.classic,
               onSelected: (_) {
-                provider.setThemeMode(ThemeMode.dark);
-                provider.setDynamicAtmosphere(true);
+                provider.setThemeMode(ThemeMode.system);
+                provider.setManualAtmosphere(AuraAtmosphere.classic);
+              },
+            ),
+            ChoiceChip(
+              label: const Text('Classic Light'),
+              selected: provider.themeMode == ThemeMode.light &&
+                  provider.activeAtmosphere == AuraAtmosphere.classic,
+              onSelected: (_) {
+                provider.setThemeMode(ThemeMode.light);
+                provider.setManualAtmosphere(AuraAtmosphere.classic);
               },
             ),
             ChoiceChip(
               label: const Text('Dark Mode'),
               selected: provider.themeMode == ThemeMode.dark &&
-                  !provider.dynamicAtmosphere,
+                  provider.activeAtmosphere == AuraAtmosphere.classic,
               onSelected: (_) {
                 provider.setThemeMode(ThemeMode.dark);
-                provider.setManualAtmosphere(AuraAtmosphere.midnightAmethyst);
+                provider.setManualAtmosphere(AuraAtmosphere.classic);
               },
             ),
             ChoiceChip(
-              label: const Text('Light Mode'),
-              selected: provider.themeMode == ThemeMode.light,
+              label: const Text('Imperial Purple & Gold'),
+              selected: provider.activeAtmosphere == AuraAtmosphere.imperial,
               onSelected: (_) {
-                provider.setThemeMode(ThemeMode.light);
-                provider.setManualAtmosphere(AuraAtmosphere.dawnLavender);
+                provider.setManualAtmosphere(AuraAtmosphere.imperial);
+              },
+            ),
+            ChoiceChip(
+              label: const Text('Forest Emerald'),
+              selected: provider.activeAtmosphere == AuraAtmosphere.forest,
+              onSelected: (_) {
+                provider.setManualAtmosphere(AuraAtmosphere.forest);
               },
             ),
           ],

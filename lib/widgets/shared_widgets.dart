@@ -596,8 +596,8 @@ class _AuraTaskCardState extends State<AuraTaskCard> {
                   if (widget.onStartFocus != null && !task.isCompleted)
                     IconButton(
                       visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.timer_outlined, size: 19),
-                      tooltip: 'Focus Timer',
+                      icon: const Icon(Icons.science_outlined, size: 19),
+                      tooltip: 'Research Mode Timer',
                       color: aura.secondaryAccent,
                       onPressed: widget.onStartFocus,
                     ),

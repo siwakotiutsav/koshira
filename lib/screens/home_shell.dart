@@ -24,7 +24,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   // Clean 5-Tab Navigation Shell:
-  // 0: Home · 1: Tasks · 2: Calendar · 3: Focus · 4: Settings
+  // 0: Home · 1: Tasks · 2: Calendar · 3: Research · 4: Settings
   static const int _tabHome = 0;
   static const int _tabTasks = 1;
   static const int _tabCalendar = 2;
@@ -48,9 +48,9 @@ class _HomeShellState extends State<HomeShell> {
       label: 'Calendar',
     ),
     (
-      icon: Icons.timer_outlined,
-      active: Icons.timer_rounded,
-      label: 'Focus',
+      icon: Icons.science_outlined,
+      active: Icons.science_rounded,
+      label: 'Research',
     ),
     (
       icon: Icons.settings_outlined,

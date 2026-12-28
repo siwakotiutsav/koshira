@@ -3,8 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../state/aura_provider.dart';
 import '../theme/aura_theme.dart';
-import 'google_setup_dialog.dart';
 
+/// Compact device-sync status pill (no Google or cloud login required).
 class AccountAvatarButton extends StatelessWidget {
   final bool onHeroBackground;
 
@@ -13,8 +13,10 @@ class AccountAvatarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AuraProvider>();
-    final profile = provider.userProfile;
+    final lan = provider.lanSyncConfig;
+    final file = provider.fileSyncConfig;
     final aura = context.aura;
+    final isLinked = lan.pairedDevices.isNotEmpty || file.isConfigured;
 
     return InkWell(
       borderRadius: BorderRadius.circular(24),
@@ -35,45 +37,14 @@ class AccountAvatarButton extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Stack(
-              children: [
-                CircleAvatar(
-                  radius: 14,
-                  backgroundColor: aura.primaryAccent,
-                  backgroundImage: profile.photoUrl.isNotEmpty
-                      ? NetworkImage(profile.photoUrl)
-                      : null,
-                  child: profile.photoUrl.isEmpty
-                      ? Text(
-                          profile.isSignedIn ? profile.initials : 'G',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        )
-                      : null,
-                ),
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    width: 9,
-                    height: 9,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: profile.isSignedIn
-                          ? const Color(0xFF10B981)
-                          : const Color(0xFF94A3B8),
-                      border: Border.all(color: Colors.white, width: 1.5),
-                    ),
-                  ),
-                ),
-              ],
+            Icon(
+              isLinked ? Icons.sync_lock_rounded : Icons.devices_rounded,
+              size: 16,
+              color: onHeroBackground ? Colors.white : aura.primaryAccent,
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Text(
-              profile.isSignedIn ? profile.firstName : 'Sign in',
+              isLinked ? 'Sync Active' : 'Local Sync',
               style: TextStyle(
                 color: onHeroBackground ? Colors.white : null,
                 fontSize: 12,
@@ -92,17 +63,18 @@ void showAccountProfileSheet(BuildContext context) {
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    builder: (_) => const _AccountProfileSheet(),
+    builder: (_) => const _DeviceSyncStatusSheet(),
   );
 }
 
-class _AccountProfileSheet extends StatelessWidget {
-  const _AccountProfileSheet();
+class _DeviceSyncStatusSheet extends StatelessWidget {
+  const _DeviceSyncStatusSheet();
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AuraProvider>();
-    final profile = provider.userProfile;
+    final lan = provider.lanSyncConfig;
+    final file = provider.fileSyncConfig;
     final aura = context.aura;
 
     return Padding(
@@ -114,21 +86,13 @@ class _AccountProfileSheet extends StatelessWidget {
           Row(
             children: [
               CircleAvatar(
-                radius: 28,
-                backgroundColor: aura.primaryAccent.withValues(alpha: 0.2),
-                backgroundImage: profile.photoUrl.isNotEmpty
-                    ? NetworkImage(profile.photoUrl)
-                    : null,
-                child: profile.photoUrl.isEmpty
-                    ? Text(
-                        profile.isSignedIn ? profile.initials : '?',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: aura.primaryAccent,
-                        ),
-                      )
-                    : null,
+                radius: 26,
+                backgroundColor: aura.primaryAccent.withValues(alpha: 0.16),
+                child: Icon(
+                  Icons.verified_user_rounded,
+                  color: aura.primaryAccent,
+                  size: 26,
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -136,15 +100,11 @@ class _AccountProfileSheet extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      profile.isSignedIn
-                          ? profile.displayName
-                          : 'Offline Guest Mode',
+                      lan.deviceName,
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     Text(
-                      profile.isSignedIn
-                          ? profile.email
-                          : 'Sign in with Gmail to sync across all your devices',
+                      'Fingerprint: ${lan.deviceFingerprint} · 100% Local-First',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -153,11 +113,13 @@ class _AccountProfileSheet extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 18),
+
+          // Same-Wi-Fi Auto-Sync summary
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: aura.primaryAccent.withValues(alpha: 0.1),
+              color: aura.primaryAccent.withValues(alpha: 0.09),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: aura.glassBorder),
             ),
@@ -167,91 +129,117 @@ class _AccountProfileSheet extends StatelessWidget {
                 Row(
                   children: [
                     Icon(
-                      profile.isSignedIn
-                          ? Icons.cloud_done_rounded
-                          : Icons.cloud_off_rounded,
+                      Icons.wifi_tethering_rounded,
                       size: 18,
-                      color: profile.isSignedIn
-                          ? aura.googleBadge
-                          : aura.secondaryAccent,
+                      color: aura.primaryAccent,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        provider.cloudSyncStatus,
+                        'Same-Wi-Fi Auto-Sync (${lan.pairedDevices.length} paired)',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
                   ],
                 ),
-                if (profile.lastCloudSyncAt != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Last cloud sync: ${DateFormat('MMM d · h:mm a').format(profile.lastCloudSyncAt!)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 Text(
-                  'Syncs Google Calendar, Google Tasks, and private Google Drive backups (Tasks, Subtasks, Lists, Alarms, Habits & Theme). All data remains strictly in your own Google account.',
+                  lan.lastStatus,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                if (lan.lastSyncedAt != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Last Wi-Fi sync: ${DateFormat('MMM d · h:mm a').format(lan.lastSyncedAt!)}',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 14),
-          if (profile.isSignedIn) ...[
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              value: provider.autoCloudSync,
-              onChanged: provider.setAutoCloudSync,
-              title: const Text('Auto-Sync Changes Across Devices'),
+
+          const SizedBox(height: 10),
+
+          // OneDrive / Shared Folder Sync File summary
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: aura.secondaryAccent.withValues(alpha: 0.09),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: aura.glassBorder),
             ),
-            const SizedBox(height: 10),
-            Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: provider.isCloudSyncing
-                        ? null
-                        : () => provider.syncCloudNow(silent: false),
-                    icon: provider.isCloudSyncing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync_rounded, size: 18),
-                    label: const Text('Sync Now'),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.folder_copy_outlined,
+                      size: 18,
+                      color: aura.secondaryAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        file.isConfigured
+                            ? 'Shared Folder Sync File Linked'
+                            : 'Shared Folder Sync File (Not Linked)',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  file.lastStatus,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (file.lastSyncedAt != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Last file sync: ${DateFormat('MMM d · h:mm a').format(file.lastSyncedAt!)}',
+                    style: Theme.of(context).textTheme.labelSmall,
                   ),
-                ),
-                const SizedBox(width: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    await provider.signOutGmail();
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                  icon: const Icon(Icons.logout_rounded, size: 18),
-                  label: const Text('Sign Out'),
-                ),
+                ],
               ],
             ),
-          ] else ...[
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: provider.isCloudSyncing
-                    ? null
-                    : () async {
-                        Navigator.pop(context);
-                        await handleGoogleSignInWithFriendlyPrompt(context);
-                      },
-                icon: const Icon(Icons.g_mobiledata_rounded, size: 26),
-                label: const Text('Sign In with Google'),
-              ),
-            ),
-          ],
-          const SizedBox(height: 8),
+          ),
+
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              if (lan.pairedDevices.isNotEmpty)
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: provider.isLocalSyncing
+                        ? null
+                        : () => provider.syncLanPeersNow(),
+                    icon: const Icon(Icons.wifi_rounded, size: 18),
+                    label: const Text('Sync Wi-Fi'),
+                  ),
+                ),
+              if (lan.pairedDevices.isNotEmpty && file.isConfigured)
+                const SizedBox(width: 8),
+              if (file.isConfigured)
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: provider.isLocalSyncing
+                        ? null
+                        : () => provider.syncFileNow(),
+                    icon: const Icon(Icons.sync_rounded, size: 18),
+                    label: const Text('Sync File'),
+                  ),
+                ),
+              if (lan.pairedDevices.isEmpty && !file.isConfigured)
+                Expanded(
+                  child: Text(
+                    'Configure Same-Wi-Fi Pairing or link a OneDrive koshira-sync.json file in Settings → Sync. No cloud account or telemetry required.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );

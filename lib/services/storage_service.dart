@@ -31,6 +31,9 @@ class StorageService {
   static const _kVoiceCalibration = 'koshira_voice_calibration_v5';
   static const _kDeviceCalendarConfig = 'koshira_device_calendar_v52';
   static const _kNepaliCalendarPrefs = 'koshira_nepali_calendar_prefs_v53';
+  static const _kLanSyncConfig = 'koshira_lan_sync_config_v54';
+  static const _kFileSyncConfig = 'koshira_file_sync_config_v54';
+  static const _kSyncOnboardingPrefs = 'koshira_sync_onboarding_prefs_v54';
 
   SharedPreferences? _prefs;
 
@@ -214,4 +217,19 @@ class StorageService {
       saveJson(_kNepaliCalendarPrefs, data);
   Future<Map<String, dynamic>?> loadNepaliCalendarPrefs() async =>
       (await loadJson(_kNepaliCalendarPrefs)) as Map<String, dynamic>?;
+
+  Future<void> saveLanSyncConfig(Map<String, dynamic> data) =>
+      saveJson(_kLanSyncConfig, data);
+  Future<Map<String, dynamic>?> loadLanSyncConfig() async =>
+      (await loadJson(_kLanSyncConfig)) as Map<String, dynamic>?;
+
+  Future<void> saveFileSyncConfig(Map<String, dynamic> data) =>
+      saveJson(_kFileSyncConfig, data);
+  Future<Map<String, dynamic>?> loadFileSyncConfig() async =>
+      (await loadJson(_kFileSyncConfig)) as Map<String, dynamic>?;
+
+  Future<void> saveSyncOnboardingPrefs(Map<String, dynamic> data) =>
+      saveJson(_kSyncOnboardingPrefs, data);
+  Future<Map<String, dynamic>?> loadSyncOnboardingPrefs() async =>
+      (await loadJson(_kSyncOnboardingPrefs)) as Map<String, dynamic>?;
 }

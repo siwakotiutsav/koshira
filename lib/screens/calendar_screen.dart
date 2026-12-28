@@ -244,9 +244,18 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  /// Authentic muted Nepali Patro red accent adapted for high contrast in
+  /// both Classic (light) and Dark modes (used for Saturdays & Nepal Rajpatra
+  /// public holidays/festivals).
+  Color _patroRed(Brightness brightness) => brightness == Brightness.dark
+      ? const Color(0xFFEF6C6C)
+      : const Color(0xFFB91C1C);
+
   Widget _buildCalendarSurface(AuraProvider provider, AuraPalette aura) {
     final today = DateTime.now();
     final np = provider.nepaliCalendarPrefs;
+    final brightness = Theme.of(context).brightness;
+    final patroRed = _patroRed(brightness);
     final anchor =
         _viewMode == _CalendarViewMode.month ? _focusedMonth : _selectedDay;
     final adHeader = DateFormat('MMMM yyyy').format(anchor);
@@ -254,10 +263,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
       anchor,
       useNepaliNumerals: np.useNepaliNumerals,
     );
-    final headerPrimary =
-        np.displayMode == CalendarDisplayMode.nepaliOnly ? bsSpan : adHeader;
+    // Authentic Nepali Patro header: show BS month/year prominently alongside AD
+    final showBsProminent = np.displayMode != CalendarDisplayMode.gregorianOnly;
+    final headerPrimary = showBsProminent ? bsSpan : adHeader;
     final headerSecondary = switch (np.displayMode) {
-      CalendarDisplayMode.dual => bsSpan,
+      CalendarDisplayMode.dual => adHeader,
       CalendarDisplayMode.nepaliOnly => adHeader,
       CalendarDisplayMode.gregorianOnly => _viewMode == _CalendarViewMode.month
           ? 'Monthly overview'
@@ -268,14 +278,23 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final weekdays = np.displayMode == CalendarDisplayMode.nepaliOnly
         ? NepaliCalendarService.nepaliWeekdaysShortSunFirst
         : const ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    final nepaliWeekdays = NepaliCalendarService.nepaliWeekdaysShortSunFirst;
 
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            // Clean Date Hierarchy & Navigation Row
-            Row(
+      key: const ValueKey('nepali_patro_surface_card'),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          // Clean Authentic Patro Header Strip (BS prominently alongside AD)
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 14, 10, 12),
+            decoration: BoxDecoration(
+              color: aura.primaryAccent.withValues(alpha: 0.08),
+              border: Border(
+                bottom: BorderSide(color: aura.glassBorder, width: 1.0),
+              ),
+            ),
+            child: Row(
               children: [
                 Expanded(
                   child: Column(
@@ -283,19 +302,48 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     children: [
                       Text(
                         headerPrimary,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      Text(
-                        headerSecondary,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: np.displayMode == CalendarDisplayMode.dual
-                                  ? aura.primaryAccent
-                                  : null,
-                              fontWeight:
-                                  np.displayMode == CalendarDisplayMode.dual
-                                      ? FontWeight.w600
-                                      : null,
+                        key: const ValueKey('patro_header_primary'),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.2,
                             ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: aura.primaryAccent.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              headerSecondary,
+                              key: const ValueKey('patro_header_secondary'),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color: aura.primaryAccent,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                          if (showBsProminent) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              'शनिवार & बिदा',
+                              style: TextStyle(
+                                color: patroRed,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                   ),
@@ -356,39 +404,77 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
               ],
             ),
-            if (_viewMode != _CalendarViewMode.day) ...[
-              const SizedBox(height: 12),
+          ),
 
-              // Weekday Header Row
-              Row(
-                children: weekdays
-                    .map(
-                      (d) => Expanded(
-                        child: Center(
-                          child: Text(
-                            d,
+          if (_viewMode != _CalendarViewMode.day) ...[
+            // Crisp Patro Weekday Header Strip (Saturday highlighted in muted red)
+            Container(
+              decoration: BoxDecoration(
+                color: aura.cardBackground,
+                border: Border(
+                  bottom: BorderSide(color: aura.glassBorder, width: 1.0),
+                ),
+              ),
+              child: Row(
+                children: List.generate(7, (idx) {
+                  final isSaturday = idx == 6;
+                  return Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      decoration: BoxDecoration(
+                        color: isSaturday
+                            ? patroRed.withValues(alpha: 0.08)
+                            : Colors.transparent,
+                        border: idx < 6
+                            ? Border(
+                                right: BorderSide(
+                                  color: aura.glassBorder.withValues(alpha: 0.55),
+                                  width: 0.6,
+                                ),
+                              )
+                            : null,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            weekdays[idx],
                             style: Theme.of(context)
                                 .textTheme
                                 .labelSmall
                                 ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.4,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5,
+                                  color: isSaturday
+                                      ? patroRed
+                                      : aura.textStrong,
                                 ),
                           ),
-                        ),
+                          if (np.displayMode == CalendarDisplayMode.dual)
+                            Text(
+                              nepaliWeekdays[idx],
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: isSaturday
+                                    ? patroRed.withValues(alpha: 0.9)
+                                    : aura.textMuted,
+                              ),
+                            ),
+                        ],
                       ),
-                    )
-                    .toList(),
+                    ),
+                  );
+                }),
               ),
-              const SizedBox(height: 10),
+            ),
 
-              if (_viewMode == _CalendarViewMode.month)
-                _buildMonthGrid(provider, aura, today)
-              else
-                _buildWeekStrip(provider, aura, today),
-            ],
+            if (_viewMode == _CalendarViewMode.month)
+              _buildMonthGrid(provider, aura, today)
+            else
+              _buildWeekStrip(provider, aura, today),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -408,11 +494,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
       children: List.generate(7, (idx) {
         final date = start.add(Duration(days: idx));
         return Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: SizedBox(
-              height: 62,
-              child: _buildDayCell(date, provider, aura, today),
+          child: SizedBox(
+            height: 70,
+            child: _buildDayCell(
+              date,
+              provider,
+              aura,
+              today,
+              showRightBorder: idx < 6,
+              showBottomBorder: false,
             ),
           ),
         );
@@ -430,6 +520,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         DateTime(_focusedMonth.year, _focusedMonth.month + 1, 0).day;
     final leadingBlanks = firstOfMonth.weekday % 7;
     final totalCells = ((leadingBlanks + daysInMonth + 6) ~/ 7) * 7;
+    final rowCount = totalCells ~/ 7;
 
     return GridView.builder(
       shrinkWrap: true,
@@ -437,17 +528,46 @@ class _CalendarScreenState extends State<CalendarScreen> {
       itemCount: totalCells,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 7,
-        mainAxisSpacing: 6,
-        crossAxisSpacing: 4,
-        childAspectRatio: 0.88,
+        mainAxisSpacing: 0,
+        crossAxisSpacing: 0,
+        childAspectRatio: 0.86,
       ),
       itemBuilder: (context, idx) {
+        final col = idx % 7;
+        final row = idx ~/ 7;
+        final showRight = col < 6;
+        final showBottom = row < rowCount - 1;
         final dayNum = idx - leadingBlanks + 1;
         if (dayNum < 1 || dayNum > daysInMonth) {
-          return const SizedBox.shrink();
+          return Container(
+            decoration: BoxDecoration(
+              color: aura.scaffoldBackground.withValues(alpha: 0.35),
+              border: Border(
+                right: showRight
+                    ? BorderSide(
+                        color: aura.glassBorder.withValues(alpha: 0.65),
+                        width: 0.7,
+                      )
+                    : BorderSide.none,
+                bottom: showBottom
+                    ? BorderSide(
+                        color: aura.glassBorder.withValues(alpha: 0.65),
+                        width: 0.7,
+                      )
+                    : BorderSide.none,
+              ),
+            ),
+          );
         }
         final date = DateTime(_focusedMonth.year, _focusedMonth.month, dayNum);
-        return _buildDayCell(date, provider, aura, today);
+        return _buildDayCell(
+          date,
+          provider,
+          aura,
+          today,
+          showRightBorder: showRight,
+          showBottomBorder: showBottom,
+        );
       },
     );
   }
@@ -456,10 +576,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
     DateTime date,
     AuraProvider provider,
     AuraPalette aura,
-    DateTime today,
-  ) {
+    DateTime today, {
+    bool showRightBorder = true,
+    bool showBottomBorder = true,
+  }) {
     final isSelected = _sameDay(date, _selectedDay);
     final isToday = _sameDay(date, today);
+    final isSaturday = date.weekday == DateTime.saturday;
     final events = provider.eventsForDay(date);
     final np = provider.nepaliCalendarPrefs;
     final bs = np.displayMode == CalendarDisplayMode.gregorianOnly
@@ -469,96 +592,148 @@ class _CalendarScreenState extends State<CalendarScreen> {
         ? NepaliFestivalsDatabase.festivalsForAdDate(date)
         : const <NepaliFestival>[];
     final hasFestival = festivals.isNotEmpty;
+    final isPublicHoliday = festivals.any(
+      (f) => f.category == NepaliHolidayCategory.nationalHoliday,
+    );
+    final isPatroHolidayAccent = isSaturday || isPublicHoliday || hasFestival;
+    final patroRed = _patroRed(Theme.of(context).brightness);
+
     final hasOutlook = events.any((e) => e.source == TaskSource.outlook);
     final hasGoogle = events.any((e) => e.source == TaskSource.google);
     final hasLocal = events.any((e) => e.source == TaskSource.local);
 
-    final primaryDayText = np.displayMode == CalendarDisplayMode.nepaliOnly &&
-            bs != null
-        ? NepaliCalendarService.formatNumber(
-            bs.day,
-            useNepaliNumerals: np.useNepaliNumerals,
-          )
-        : '${date.day}';
-    final secondaryDayText = np.displayMode == CalendarDisplayMode.dual &&
-            bs != null
-        ? NepaliCalendarService.formatNumber(
-            bs.day,
-            useNepaliNumerals: np.useNepaliNumerals,
-          )
-        : null;
+    // Clear Patro hierarchy: BS primary bold centered in Dual & Nepali modes;
+    // AD smaller in the corner (or AD primary when Gregorian-only).
+    final String primaryDayText;
+    final String? cornerDayText;
+    if (np.displayMode == CalendarDisplayMode.gregorianOnly || bs == null) {
+      primaryDayText = '${date.day}';
+      cornerDayText = null;
+    } else if (np.displayMode == CalendarDisplayMode.nepaliOnly) {
+      primaryDayText = NepaliCalendarService.formatNumber(
+        bs.day,
+        useNepaliNumerals: np.useNepaliNumerals,
+      );
+      cornerDayText = null;
+    } else {
+      // Dual mode: bold BS date centered + crisp AD date in top-right corner
+      primaryDayText = NepaliCalendarService.formatNumber(
+        bs.day,
+        useNepaliNumerals: np.useNepaliNumerals,
+      );
+      cornerDayText = '${date.day}';
+    }
+
+    final cellBg = isSelected
+        ? aura.primaryAccent
+        : isToday
+            ? aura.primaryAccent.withValues(alpha: 0.14)
+            : isPatroHolidayAccent
+                ? patroRed.withValues(alpha: 0.06)
+                : Colors.transparent;
+
+    final primaryTextColor = isSelected
+        ? aura.onPrimaryAccent
+        : isPatroHolidayAccent
+            ? patroRed
+            : aura.textStrong;
+
+    final cornerTextColor = isSelected
+        ? aura.onPrimaryAccent.withValues(alpha: 0.82)
+        : isPatroHolidayAccent
+            ? patroRed.withValues(alpha: 0.78)
+            : aura.textMuted;
+
+    final borderSide = BorderSide(
+      color: aura.glassBorder.withValues(alpha: 0.75),
+      width: 0.75,
+    );
 
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      key: ValueKey('patro_day_${date.year}_${date.month}_${date.day}'),
       onTap: () => setState(() {
         _selectedDay = date;
         _focusedMonth = DateTime(date.year, date.month);
       }),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
+        duration: const Duration(milliseconds: 140),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          color: isSelected
-              ? aura.primaryAccent
-              : isToday
-                  ? aura.primaryAccent.withValues(alpha: 0.14)
-                  : Colors.transparent,
+          color: cellBg,
           border: isToday && !isSelected
-              ? Border.all(color: aura.primaryAccent, width: 1.3)
-              : null,
+              ? Border.all(color: aura.primaryAccent, width: 1.6)
+              : Border(
+                  right: showRightBorder ? borderSide : BorderSide.none,
+                  bottom: showBottomBorder ? borderSide : BorderSide.none,
+                ),
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Stack(
           children: [
-            Text(
-              primaryDayText,
-              style: TextStyle(
-                fontSize: secondaryDayText != null ? 13 : 14,
-                fontWeight:
-                    isSelected || isToday ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected ? Colors.white : null,
-              ),
-            ),
-            if (secondaryDayText != null)
-              Text(
-                secondaryDayText,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  height: 1.05,
-                  fontWeight: FontWeight.w600,
-                  color: isSelected
-                      ? Colors.white.withValues(alpha: 0.85)
-                      : aura.secondaryAccent.withValues(alpha: 0.85),
+            // Secondary date cleanly tucked in the top-right corner
+            if (cornerDayText != null)
+              Positioned(
+                top: 3,
+                right: 4,
+                child: Text(
+                  cornerDayText,
+                  style: TextStyle(
+                    fontSize: 10,
+                    height: 1.0,
+                    fontWeight: FontWeight.w700,
+                    color: cornerTextColor,
+                  ),
                 ),
               ),
-            if (events.isNotEmpty || hasFestival) ...[
-              const SizedBox(height: 2),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (hasFestival)
-                    _dot(isSelected ? Colors.amberAccent : Colors.amber),
-                  if (hasGoogle)
-                    _dot(
-                      isSelected
-                          ? Colors.white
-                          : _sourceColor(TaskSource.google, provider),
-                    ),
-                  if (hasOutlook)
-                    _dot(
-                      isSelected
-                          ? Colors.white
-                          : _sourceColor(TaskSource.outlook, provider),
-                    ),
-                  if (hasLocal)
-                    _dot(
-                      isSelected
-                          ? Colors.white
-                          : _sourceColor(TaskSource.local, provider),
-                    ),
-                ],
+
+            // Bold, high-contrast centered primary date number
+            Center(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: (events.isNotEmpty || hasFestival) ? 6 : 0,
+                ),
+                child: Text(
+                  primaryDayText,
+                  style: TextStyle(
+                    fontSize: 17.5,
+                    height: 1.05,
+                    fontWeight: FontWeight.w800,
+                    color: primaryTextColor,
+                  ),
+                ),
               ),
-            ],
+            ),
+
+            // Subtle indicator dots along the bottom edge
+            if (events.isNotEmpty || hasFestival)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 4,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (hasFestival)
+                      _dot(isSelected ? aura.onPrimaryAccent : patroRed),
+                    if (hasGoogle)
+                      _dot(
+                        isSelected
+                            ? aura.onPrimaryAccent
+                            : _sourceColor(TaskSource.google, provider),
+                      ),
+                    if (hasOutlook)
+                      _dot(
+                        isSelected
+                            ? aura.onPrimaryAccent
+                            : _sourceColor(TaskSource.outlook, provider),
+                      ),
+                    if (hasLocal)
+                      _dot(
+                        isSelected
+                            ? aura.onPrimaryAccent
+                            : _sourceColor(TaskSource.local, provider),
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

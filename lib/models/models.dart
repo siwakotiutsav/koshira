@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'recurrence.dart';
+export 'local_sync_models.dart';
 export 'recurrence.dart';
 export 'vnext_models.dart';
 

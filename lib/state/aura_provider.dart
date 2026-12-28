@@ -10,11 +10,14 @@ import '../services/calendar_sync_service.dart';
 import '../services/calendar_task_sync_engine.dart';
 import '../services/device_bridge.dart';
 import '../services/device_calendar_service.dart';
+import '../services/file_sync_service.dart';
 import '../services/gemini_chat_service.dart';
 import '../services/google_cloud_sync_service.dart';
 import '../services/home_widget_bridge.dart';
 import '../services/ics_import_service.dart';
 import '../services/koshira_voice_service.dart';
+import '../services/lan_sync_service.dart';
+import '../services/local_sync_crypto.dart';
 import '../services/morning_briefing_service.dart';
 import '../services/natural_language_parser.dart';
 import '../services/os_overlay_bridge.dart';
@@ -34,6 +37,9 @@ enum FocusPhase { focus, shortBreak, longBreak }
 class AuraProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
   final SecureKeyStorage _secureKeys = SecureKeyStorage();
+  late final LanSyncService lanSyncService =
+      LanSyncService(secureStorage: _secureKeys);
+  final FileSyncService fileSyncService = FileSyncService();
   final KoshiraVoiceService voiceService = KoshiraVoiceService();
   final WhisperSttService whisperService = WhisperSttService();
   final Uuid _uuid = const Uuid();
@@ -48,10 +54,10 @@ class AuraProvider extends ChangeNotifier {
   bool _isLoaded = false;
   bool get isLoaded => _isLoaded;
 
-  // Theme & Atmosphere
-  ThemeMode _themeMode = ThemeMode.dark;
-  bool _dynamicAtmosphere = true;
-  AuraAtmosphere _manualAtmosphere = AuraAtmosphere.dawnLavender;
+  // Theme & Atmosphere (Classic Light, Dark, Follow System + siwakotiutsav palettes)
+  ThemeMode _themeMode = ThemeMode.system;
+  bool _dynamicAtmosphere = false;
+  AuraAtmosphere _manualAtmosphere = AuraAtmosphere.classic;
   bool _useFahrenheit = true;
 
   ThemeMode get themeMode => _themeMode;
@@ -86,15 +92,19 @@ class AuraProvider extends ChangeNotifier {
   KoshiraVadVoiceSession? _activeVadSession;
   VadPhase _vadPhase = VadPhase.idle;
 
-  // User Profile & Multi-Device Google Drive Cloud Sync
+  // Privacy-First Local + File Sync (Same-Wi-Fi mDNS + OneDrive Sync File)
   UserProfile _userProfile = const UserProfile();
   bool _hasCompletedWelcome = false;
   bool _hasCompletedProductTour = false;
-  bool _autoCloudSync = true;
+  bool _autoCloudSync = false;
   bool _isCloudSyncing = false;
-  String _cloudSyncStatus = 'Local device only · Sign in with Gmail to sync';
+  String _cloudSyncStatus = 'Local-first · Pair Wi-Fi or link a sync file';
   GoogleAccessVerification? _googleVerification;
   Timer? _cloudSyncDebounce;
+  LanSyncConfig _lanSyncConfig = const LanSyncConfig();
+  FileSyncConfig _fileSyncConfig = const FileSyncConfig();
+  SyncOnboardingPrefs _syncOnboardingPrefs = const SyncOnboardingPrefs();
+  bool _isLocalSyncing = false;
 
   // vNext: 8-Step Onboarding, Reminders, Quiet Hours, AI, Calendar Colors, Auto-Update
   OnboardingProgress _onboardingProgress = const OnboardingProgress();
@@ -199,6 +209,17 @@ class AuraProvider extends ChangeNotifier {
   bool get isCloudSyncing => _isCloudSyncing;
   String get cloudSyncStatus => _cloudSyncStatus;
   GoogleAccessVerification? get googleVerification => _googleVerification;
+  LanSyncConfig get lanSyncConfig => _lanSyncConfig;
+  FileSyncConfig get fileSyncConfig => _fileSyncConfig;
+  SyncOnboardingPrefs get syncOnboardingPrefs => _syncOnboardingPrefs;
+  bool get isLocalSyncing => _isLocalSyncing;
+  List<DiscoveredLanPeer> get discoveredLanPeers =>
+      lanSyncService.discoveredPeers;
+  String? get activeLanPairingPin => lanSyncService.activePairingPin;
+  String? get activeLanQrPayload => lanSyncService.buildActiveQrPayload();
+  bool get isLanSyncServerRunning => lanSyncService.isRunning;
+  String get localLanAddress => lanSyncService.localIpAddress;
+  int get localLanPort => lanSyncService.listeningPort;
 
   OnboardingProgress get onboardingProgress => _onboardingProgress;
   List<ReminderItem> get reminders => List.unmodifiable(_reminders);
@@ -495,10 +516,12 @@ class AuraProvider extends ChangeNotifier {
       if (UpdateService.shouldAutoCheck(_updatePrefs)) {
         unawaited(checkForAppUpdates());
       }
-    }
-
-    if (_userProfile.isSignedIn && _autoCloudSync) {
-      unawaited(syncCloudNow(silent: true));
+      if (_lanSyncConfig.enabled) {
+        unawaited(startLanSyncService());
+      }
+      if (_fileSyncConfig.isConfigured) {
+        unawaited(_configureFileSyncWatcher());
+      }
     }
 
     // Preload & warm up on-demand Kokoro Studio Voice & check Offline Whisper
@@ -670,16 +693,16 @@ class AuraProvider extends ChangeNotifier {
   Future<void> _loadOrSeedData() async {
     final prefs = await _storage.loadPrefs();
     if (prefs != null) {
-      final modeName = prefs['themeMode'] as String? ?? 'dark';
+      final modeName = prefs['themeMode'] as String? ?? 'system';
       _themeMode = ThemeMode.values.firstWhere(
         (m) => m.name == modeName,
-        orElse: () => ThemeMode.dark,
+        orElse: () => ThemeMode.system,
       );
-      _dynamicAtmosphere = prefs['dynamicAtmosphere'] as bool? ?? true;
-      final atmoName = prefs['manualAtmosphere'] as String? ?? 'dawnLavender';
-      _manualAtmosphere = AuraAtmosphere.values.firstWhere(
-        (a) => a.name == atmoName,
-        orElse: () => AuraAtmosphere.dawnLavender,
+      _dynamicAtmosphere = prefs['dynamicAtmosphere'] as bool? ?? false;
+      final atmoName = prefs['manualAtmosphere'] as String? ?? 'classic';
+      _manualAtmosphere = AuraAtmosphereX.fromName(
+        atmoName,
+        fallback: AuraAtmosphere.classic,
       );
       _useFahrenheit = prefs['useFahrenheit'] as bool? ?? true;
       _completedFocusSessionsToday = prefs['focusSessions'] as int? ?? 0;
@@ -690,6 +713,36 @@ class AuraProvider extends ChangeNotifier {
       _skipFloatingOverlay = prefs['skipFloatingOverlay'] as bool? ?? false;
       _showCalendarEventsInTasks =
           prefs['showCalendarEventsInTasks'] as bool? ?? true;
+    }
+
+    final savedLanSync = await _storage.loadLanSyncConfig();
+    if (savedLanSync != null) {
+      _lanSyncConfig = LanSyncConfig.fromJson(savedLanSync);
+    }
+    if (_lanSyncConfig.deviceId.trim().isEmpty) {
+      final newId = _uuid.v4();
+      _lanSyncConfig = _lanSyncConfig.copyWith(
+        deviceId: newId,
+        deviceName: 'Koshira ${AppConfig.currentPlatformName}',
+        deviceFingerprint: LocalSyncCrypto.computeDeviceFingerprint(newId),
+      );
+      await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    } else if (_lanSyncConfig.deviceFingerprint.trim().isEmpty) {
+      _lanSyncConfig = _lanSyncConfig.copyWith(
+        deviceFingerprint:
+            LocalSyncCrypto.computeDeviceFingerprint(_lanSyncConfig.deviceId),
+      );
+      await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    }
+
+    final savedFileSync = await _storage.loadFileSyncConfig();
+    if (savedFileSync != null) {
+      _fileSyncConfig = FileSyncConfig.fromJson(savedFileSync);
+    }
+
+    final savedSyncBanner = await _storage.loadSyncOnboardingPrefs();
+    if (savedSyncBanner != null) {
+      _syncOnboardingPrefs = SyncOnboardingPrefs.fromJson(savedSyncBanner);
     }
 
     // Start with a clean workspace — do not auto-create sample projects/lists.
@@ -3164,7 +3217,7 @@ class AuraProvider extends ChangeNotifier {
           autoStart: true,
         );
         await addCustomReminder(
-          title: 'Focus Session Started: ${rec.taskTitle}',
+          title: 'Research Session Started: ${rec.taskTitle}',
           body: '${rec.minutes}m ${rec.mode.label} · Notifications suppressed',
           type: ReminderType.focusSessionStart,
           scheduledAt: DateTime.now(),
@@ -3174,24 +3227,24 @@ class AuraProvider extends ChangeNotifier {
             'Started a ${rec.minutes}-minute ${rec.mode.label} for "${rec.taskTitle}" with notifications suppressed.';
 
       case ProductivityCommandIntent.stopFocusSession:
-        category = 'Focus';
+        category = 'Research';
         if (_isFocusRunning || focusActualElapsedSeconds > 0) {
           await completeCurrentFocusBlock();
-          summary = 'Stopped the active Focus / Research session and saved actual elapsed time.';
+          summary = 'Stopped the active Research Mode session and saved actual elapsed time.';
         } else {
-          summary = 'No Focus or Research session is currently running.';
+          summary = 'No Research Mode session is currently running.';
         }
 
       case ProductivityCommandIntent.suggestDeepWorkBlocks:
-        category = 'Focus';
+        category = 'Research';
         final r = await runAiAction(AiActionType.generateFocusBlocks);
         final addedBlocks = await applyAiTimeBlocks(r.suggestedTimeBlocks);
         summary = addedBlocks > 0
-            ? 'Scheduled $addedBlocks deep work focus ${addedBlocks == 1 ? 'block' : 'blocks'} on your calendar and added Focus Session Start reminders.'
+            ? 'Scheduled $addedBlocks deep work research ${addedBlocks == 1 ? 'block' : 'blocks'} on your calendar and added Research Session Start reminders.'
             : r.text;
 
       case ProductivityCommandIntent.protectFocusTime:
-        category = 'Focus';
+        category = 'Research';
         final mins = cmd.durationMinutes ?? 50;
         final start = DateTime.now().add(const Duration(minutes: 15));
         await updateFocusSettings(
@@ -3202,8 +3255,8 @@ class AuraProvider extends ChangeNotifier {
           ),
         );
         await addCalendarEvent(
-          title: 'Protected Deep Work Focus Block',
-          location: 'Focus Mode · Notifications Suppressed',
+          title: 'Protected Deep Work Research Block',
+          location: 'Research Mode · Notifications Suppressed',
           startTime: start,
           endTime: start.add(Duration(minutes: mins)),
           alsoAddToTodos: false,
@@ -3915,9 +3968,9 @@ class AuraProvider extends ChangeNotifier {
       _dynamicAtmosphere = p['dynamicAtmosphere'] as bool;
     }
     if (p['manualAtmosphere'] is String) {
-      _manualAtmosphere = AuraAtmosphere.values.firstWhere(
-        (a) => a.name == p['manualAtmosphere'],
-        orElse: () => _manualAtmosphere,
+      _manualAtmosphere = AuraAtmosphereX.fromName(
+        p['manualAtmosphere'] as String,
+        fallback: _manualAtmosphere,
       );
     }
     if (p['useFahrenheit'] is bool) {
@@ -3946,11 +3999,325 @@ class AuraProvider extends ChangeNotifier {
   }
 
   void _scheduleCloudPush() {
-    if (!_userProfile.isSignedIn || !_autoCloudSync) return;
+    final canLanPush = _lanSyncConfig.enabled &&
+        _lanSyncConfig.autoSyncOnLan &&
+        _lanSyncConfig.pairedDevices.isNotEmpty &&
+        lanSyncService.isRunning;
+    final canFilePush = _fileSyncConfig.isConfigured;
+    if (!canLanPush && !canFilePush) return;
     _cloudSyncDebounce?.cancel();
     _cloudSyncDebounce = Timer(const Duration(seconds: 2), () {
-      unawaited(syncCloudNow(silent: true));
+      if (canLanPush) {
+        unawaited(syncLanPeersNow(silent: true));
+      }
+      if (canFilePush) {
+        unawaited(syncFileNow(silent: true));
+      }
     });
+  }
+
+  // --- Privacy-First Same-Wi-Fi Auto-Sync & OneDrive / Shared Folder Sync ---
+
+  Map<String, dynamic> _buildFullSyncSnapshotMap() {
+    final snapshot = _buildLocalSnapshot().toJson();
+    snapshot['koshiraSnapshotVersion'] = 3;
+    snapshot['focusSettings'] = _focusSettings.toJson();
+    snapshot['focusHistory'] = _focusHistory.map((h) => h.toJson()).toList();
+    snapshot['researchMode'] = _researchMode.toJson();
+    snapshot['detoxMode'] = _detoxMode.toJson();
+    snapshot['voicePrefs'] = _voicePrefs.toJson();
+    snapshot['quietHours'] = _quietHours.toJson();
+    snapshot['icsFeedConfig'] = _icsFeedConfig.toJson();
+    snapshot['deviceCalendarConfig'] = _deviceCalendarConfig.toJson();
+    snapshot['nepaliCalendarPrefs'] = _nepaliCalendarPrefs.toJson();
+    snapshot['voiceCalibration'] = _voiceCalibration.toJson();
+    return snapshot;
+  }
+
+  Future<void> _applyFullMergedSyncSnapshot(
+    Map<String, dynamic> merged,
+  ) async {
+    final snap = CloudSyncSnapshot.fromJson(merged);
+    await _applyMergedSnapshot(snap);
+    if (merged['focusSettings'] is Map<String, dynamic>) {
+      _focusSettings = FocusSettings.fromJson(
+        merged['focusSettings'] as Map<String, dynamic>,
+      );
+      await _storage.saveFocusSettings(_focusSettings.toJson());
+    }
+    if (merged['focusHistory'] is List) {
+      _focusHistory = (merged['focusHistory'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(FocusSessionRecord.fromJson)
+          .toList();
+      await _storage.saveFocusHistory(
+        _focusHistory.map((h) => h.toJson()).toList(),
+      );
+    }
+    if (merged['researchMode'] is Map<String, dynamic>) {
+      _researchMode = ResearchModeState.fromJson(
+        merged['researchMode'] as Map<String, dynamic>,
+      );
+      await _storage.saveResearchMode(_researchMode.toJson());
+    }
+    if (merged['nepaliCalendarPrefs'] is Map<String, dynamic>) {
+      _nepaliCalendarPrefs = NepaliCalendarPrefs.fromJson(
+        merged['nepaliCalendarPrefs'] as Map<String, dynamic>,
+      );
+      await _storage.saveNepaliCalendarPrefs(_nepaliCalendarPrefs.toJson());
+    }
+    unawaited(syncHomeWidgets());
+    notifyListeners();
+  }
+
+  Future<void> startLanSyncService() async {
+    if (!_lanSyncConfig.enabled) return;
+    try {
+      await lanSyncService.start(
+        config: _lanSyncConfig,
+        getSnapshot: _buildFullSyncSnapshotMap,
+        applyMergedSnapshot: _applyFullMergedSyncSnapshot,
+        onPeerPaired: _handleLanPeerPaired,
+        onPeersChanged: notifyListeners,
+        onStatusChanged: (status) {
+          _lanSyncConfig = _lanSyncConfig.copyWith(
+            lastSyncedAt: DateTime.now(),
+            lastStatus: status,
+          );
+          unawaited(_storage.saveLanSyncConfig(_lanSyncConfig.toJson()));
+          notifyListeners();
+        },
+      );
+      notifyListeners();
+    } catch (_) {
+      // Network sandbox or offline mode — keep local-first operation smooth
+    }
+  }
+
+  Future<void> _handleLanPeerPaired(
+    PairedSyncDevice peer,
+    String sharedSecretHex,
+  ) async {
+    final updated = [
+      ..._lanSyncConfig.pairedDevices
+          .where((d) => d.deviceId != peer.deviceId),
+      peer,
+    ];
+    _lanSyncConfig = _lanSyncConfig.copyWith(
+      pairedDevices: updated,
+      lastStatus: 'Paired with ${peer.deviceName} (${peer.fingerprint})',
+    );
+    lanSyncService.updateConfig(_lanSyncConfig);
+    await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    notifyListeners();
+  }
+
+  Future<void> setLanSyncEnabled(bool enabled) async {
+    _lanSyncConfig = _lanSyncConfig.copyWith(
+      enabled: enabled,
+      lastStatus: enabled
+          ? 'Listening for paired Koshira devices on local Wi-Fi'
+          : 'Same-Wi-Fi Auto-Sync paused',
+    );
+    await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    if (enabled) {
+      await startLanSyncService();
+    } else {
+      await lanSyncService.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLanAutoSync(bool autoSync) async {
+    _lanSyncConfig = _lanSyncConfig.copyWith(autoSyncOnLan: autoSync);
+    lanSyncService.updateConfig(_lanSyncConfig);
+    await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    notifyListeners();
+  }
+
+  Future<void> setLocalDeviceName(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    _lanSyncConfig = _lanSyncConfig.copyWith(deviceName: clean);
+    lanSyncService.updateConfig(_lanSyncConfig);
+    await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    notifyListeners();
+  }
+
+  Future<String> startLanPairingSession() async {
+    if (!lanSyncService.isRunning && _lanSyncConfig.enabled) {
+      await startLanSyncService();
+    }
+    final pin = lanSyncService.startPairingSession();
+    notifyListeners();
+    return pin;
+  }
+
+  void cancelLanPairingSession() {
+    lanSyncService.cancelPairingSession();
+    notifyListeners();
+  }
+
+  Future<void> triggerLanDiscovery() async {
+    if (!lanSyncService.isRunning && _lanSyncConfig.enabled) {
+      await startLanSyncService();
+    }
+    await lanSyncService.triggerMdnsDiscovery();
+    notifyListeners();
+  }
+
+  Future<({bool ok, String message})> pairWithLanPeer({
+    required String host,
+    required int port,
+    required String pin,
+  }) async {
+    if (!lanSyncService.isRunning && _lanSyncConfig.enabled) {
+      await startLanSyncService();
+    }
+    final res = await lanSyncService.pairWithPeer(
+      host: host,
+      port: port,
+      pin: pin,
+    );
+    if (res.ok && res.peer != null) {
+      unawaited(syncLanPeersNow(silent: true));
+    }
+    notifyListeners();
+    return (ok: res.ok, message: res.message);
+  }
+
+  Future<({bool ok, String message})> pairFromQrPayload(
+    String rawPayload,
+  ) async {
+    final parsed = LocalSyncCrypto.parsePairingQrPayload(rawPayload);
+    if (parsed == null) {
+      return (
+        ok: false,
+        message: 'Invalid Koshira pairing QR payload. Scan or paste the code from your other device.',
+      );
+    }
+    return pairWithLanPeer(
+      host: parsed['h'] as String,
+      port: parsed['p'] as int,
+      pin: parsed['pin'] as String,
+    );
+  }
+
+  Future<void> unpairLanDevice(String deviceId) async {
+    await _secureKeys.deleteLanPeerSecret(deviceId);
+    _lanSyncConfig = _lanSyncConfig.copyWith(
+      pairedDevices: _lanSyncConfig.pairedDevices
+          .where((d) => d.deviceId != deviceId)
+          .toList(),
+      lastStatus: 'Device unpaired & secure key deleted',
+    );
+    lanSyncService.updateConfig(_lanSyncConfig);
+    await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+    notifyListeners();
+  }
+
+  Future<int> syncLanPeersNow({bool silent = false}) async {
+    if (_lanSyncConfig.pairedDevices.isEmpty) return 0;
+    if (!silent) {
+      _isLocalSyncing = true;
+      notifyListeners();
+    }
+    try {
+      final count = await lanSyncService.syncAllReachablePairedPeers();
+      if (count > 0) {
+        _lanSyncConfig = _lanSyncConfig.copyWith(
+          lastSyncedAt: DateTime.now(),
+          lastStatus: 'Synced encrypted snapshot with $count paired ${count == 1 ? 'device' : 'devices'}',
+        );
+        await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+      } else if (!silent) {
+        _lanSyncConfig = _lanSyncConfig.copyWith(
+          lastStatus: 'No paired devices currently reachable on this Wi-Fi',
+        );
+        await _storage.saveLanSyncConfig(_lanSyncConfig.toJson());
+      }
+      return count;
+    } finally {
+      _isLocalSyncing = false;
+      notifyListeners();
+    }
+  }
+
+  String? detectDefaultOneDriveSyncPath() =>
+      FileSyncService.detectDefaultOneDriveSyncPath();
+
+  Future<void> _configureFileSyncWatcher() async {
+    await fileSyncService.configure(
+      config: _fileSyncConfig,
+      getSnapshot: _buildFullSyncSnapshotMap,
+      applyMergedSnapshot: _applyFullMergedSyncSnapshot,
+      onSyncUpdated: (syncedAt, status, hash) {
+        _fileSyncConfig = _fileSyncConfig.copyWith(
+          lastSyncedAt: syncedAt,
+          lastStatus: status,
+          lastSyncedHash: hash,
+        );
+        unawaited(_storage.saveFileSyncConfig(_fileSyncConfig.toJson()));
+        notifyListeners();
+      },
+    );
+  }
+
+  Future<void> configureFileSync({
+    required bool enabled,
+    required String filePath,
+  }) async {
+    final cleanPath = filePath.trim();
+    _fileSyncConfig = _fileSyncConfig.copyWith(
+      enabled: enabled && cleanPath.isNotEmpty,
+      filePath: cleanPath,
+      lastStatus: (enabled && cleanPath.isNotEmpty)
+          ? 'Linked · Watching $cleanPath'
+          : 'Not linked · Choose a OneDrive or shared folder file',
+    );
+    await _storage.saveFileSyncConfig(_fileSyncConfig.toJson());
+    await _configureFileSyncWatcher();
+    if (_fileSyncConfig.isConfigured) {
+      await syncFileNow(silent: true);
+    }
+    notifyListeners();
+  }
+
+  Future<({bool ok, String status})> syncFileNow({bool silent = false}) async {
+    if (!silent) {
+      _isLocalSyncing = true;
+      notifyListeners();
+    }
+    try {
+      final res = await fileSyncService.syncNow();
+      _fileSyncConfig = _fileSyncConfig.copyWith(
+        lastSyncedAt: res.syncedAt ?? _fileSyncConfig.lastSyncedAt,
+        lastStatus: res.status,
+        lastSyncedHash: res.hash.isNotEmpty
+            ? res.hash
+            : _fileSyncConfig.lastSyncedHash,
+      );
+      await _storage.saveFileSyncConfig(_fileSyncConfig.toJson());
+      return (ok: res.ok, status: res.status);
+    } finally {
+      _isLocalSyncing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> dismissSyncOnboardingBanner() async {
+    _syncOnboardingPrefs = SyncOnboardingPrefs(
+      dismissed: true,
+      dismissedAt: DateTime.now(),
+    );
+    notifyListeners();
+    await _storage.saveSyncOnboardingPrefs(_syncOnboardingPrefs.toJson());
+  }
+
+  Future<void> resetSyncOnboardingBanner() async {
+    _syncOnboardingPrefs = const SyncOnboardingPrefs(dismissed: false);
+    notifyListeners();
+    await _storage.saveSyncOnboardingPrefs(_syncOnboardingPrefs.toJson());
   }
 
   Future<GoogleAuthResult> signInWithGmailDetailed() async {
@@ -4689,17 +5056,17 @@ class AuraProvider extends ChangeNotifier {
         final isDeep = call.args['mode'] == 'deepWork' || mins >= 45;
         await setFocusMode(isDeep ? FocusModeType.deepWork : FocusModeType.pomodoro, deepWorkMinutes: mins);
         await startFullscreenFocusSession();
-        return (summary: 'Started a $mins-minute focus session.', category: 'Focus');
+        return (summary: 'Started a $mins-minute research session.', category: 'Research');
 
       case 'stop_focus_session':
         if (_isFocusRunning) toggleFocusTimer();
         minimizeFullscreenSession();
-        return (summary: 'Stopped the active focus session.', category: 'Focus');
+        return (summary: 'Stopped the active research session.', category: 'Research');
 
       case 'schedule_focus_block':
         final r = await runAiAction(AiActionType.generateFocusBlocks);
         final added = await applyAiTimeBlocks(r.suggestedTimeBlocks);
-        return (summary: 'Scheduled $added deep work block(s) on your calendar.', category: 'Focus');
+        return (summary: 'Scheduled $added deep work block(s) on your calendar.', category: 'Research');
 
       case 'create_research_project':
         final name = (call.args['projectName'] ?? '').toString().trim();
@@ -4871,7 +5238,7 @@ class AuraProvider extends ChangeNotifier {
       if (exists) continue;
       await addCalendarEvent(
         title: block.title,
-        location: block.isDeepWork ? 'Focus Mode · Deep Work' : 'Focus Mode · Pomodoro',
+        location: block.isDeepWork ? 'Research Mode · Deep Work' : 'Research Mode · Pomodoro',
         startTime: block.startTime,
         endTime: block.endTime,
         alsoAddToTodos: false,
@@ -5163,6 +5530,8 @@ class AuraProvider extends ChangeNotifier {
     _detoxTimer?.cancel();
     _cloudSyncDebounce?.cancel();
     _icsRefreshTimer?.cancel();
+    unawaited(lanSyncService.stop());
+    unawaited(fileSyncService.stop());
     OsOverlayBridge.setOnWindowMinimizedChanged(null);
     OsOverlayBridge.setOnQuickAddCallbacks(
       onSubmitted: null,

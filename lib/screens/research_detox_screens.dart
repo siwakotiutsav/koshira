@@ -206,7 +206,7 @@ class ResearchDashboardScreen extends StatelessWidget {
                   onJumpToFocus?.call();
                 },
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: const Text('Start Focus Session'),
+                label: const Text('Start Research Session'),
               ),
               FilledButton.tonalIcon(
                 onPressed: () => showCreateResearchTaskDialog(context),

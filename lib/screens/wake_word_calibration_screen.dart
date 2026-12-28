@@ -78,10 +78,10 @@ class _WakeWordCalibrationScreenState extends State<WakeWordCalibrationScreen> {
         isWakeWord: false,
       ),
       const _CalibrationPrompt(
-        title: 'Sample Command 2 of 2 · Focus Control',
-        phrase: 'Start focus mode for 25 minutes',
+        title: 'Sample Command 2 of 2 · Research Mode Control',
+        phrase: 'Start research mode for 25 minutes',
         guidance:
-            'Confirms hands-free Focus / Research command accuracy on your microphone.',
+            'Confirms hands-free Research Mode command accuracy on your microphone.',
         isWakeWord: false,
       ),
     ];

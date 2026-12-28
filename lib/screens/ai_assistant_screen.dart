@@ -39,9 +39,9 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
       icon: Icons.science_outlined,
     ),
     (
-      label: 'Start focus session',
-      prompt: 'Create a focus session',
-      icon: Icons.timer_outlined,
+      label: 'Start research session',
+      prompt: 'Create a research session',
+      icon: Icons.science_outlined,
     ),
   ];
 

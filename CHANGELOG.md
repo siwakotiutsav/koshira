@@ -2,6 +2,23 @@
 
 All notable changes to **Koshira** are documented here.
 
+## [5.4.0] - 2026-12-28
+### Color & Appearance Overhaul (`siwakotiutsav.com.np`), True-Black AMOLED Research Mode, Privacy-First Local & File Sync, Sync Onboarding Banners & Nepali Patro Redesign
+- **Color & Appearance Overhaul (Inspired by `siwakotiutsav.com.np`):**
+  - Added **Classic (Light)**, **Dark**, and **Follow System** theme modes plus 10 curated palettes inspired by `siwakotiutsav.com.np` (**Classic**, **Imperial**, **Prism**, **Nebula**, **Forest**, **Ember**, **Arctic**, **Amber**, **Aurora**, and **Sakura**), each with balanced light & dark surface tokens.
+  - Added a dedicated **Appearance** studio in Settings featuring **live swatch preview cards** showing primary, accent, background, and text contrast (`Aa`) before applying, while retaining the selected palette when following system light/dark mode.
+- **Renamed Focus Mode → Research Mode (with True AMOLED Battery-Saver):**
+  - Renamed all Focus Mode labels, navigation tab (`Research`), screens, prompts, and home-screen widgets to **Research Mode**.
+  - Fullscreen Research Mode now uses a pure **true-black (`#000000`)** canvas with dim, low-opacity typography so AMOLED pixels stay off during long sessions, auto-fades controls after **5 seconds of inactivity** (tap anywhere to reveal), and applies **subtle periodic pixel-shifting** to prevent OLED burn-in.
+- **Removed Google Sign-In & Added Privacy-First Local + File Sync:**
+  - Removed all **"Sign In with Google"** buttons and Google OAuth flows from Welcome, Profile, Calendar Wizard, and Settings → Sync (preserving zero-login Phone Calendar + `.ics` sync and local-first architecture).
+  - **Same-Wi-Fi Auto-Sync:** Automatic LAN discovery via pure-Dart mDNS (`_koshira-sync._tcp.local`), one-time secure pairing via **QR code or 6-digit PIN** exchanging a 256-bit shared secret & SHA-256 device fingerprint stored in OS secure storage, authenticated-encrypted LAN payloads (HMAC-SHA256 + random nonce) with automatic rejection of unpaired devices (HTTP 401/403), and automatic UUID/timestamp-based conflict-free merging.
+  - **OneDrive / Shared Folder Sync File:** Link a single `koshira-sync.json` file inside a local OneDrive or shared cloud folder with continuous watching, **atomic writes** (temp file + flush + rename) to prevent corruption, last-synced timestamp/status, and a manual **Sync Now** button.
+- **Sync Onboarding Banners:**
+  - Added clean, dismissible teaching banners on **Home** and **Settings → Sync** explaining how to pair two devices on the same Wi-Fi and how to link a OneDrive sync file, with a persisted **"Got it / Don't show again"** option.
+- **Nepali Calendar (Patro) Redesign & Readability:**
+  - Redesigned the monthly/weekly calendar grid with an authentic **Nepali Patro** aesthetic featuring crisp grid borders, a clean header displaying BS month/year prominently alongside AD, bold centered high-contrast primary dates with smaller corner secondary dates, and traditional muted-red accents for **Saturdays (`शनिवार`)** and **Nepal Rajpatra** public holidays/festivals.
+
 ## [5.3.0] - 2026-12-25
 ### Unified Calendar-to-Task Integration & Complete Nepali Bikram Sambat Calendar Support
 - **Unified Calendar-to-Task Integration:**

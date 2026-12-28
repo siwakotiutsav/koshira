@@ -6,18 +6,25 @@ import 'package:auraday/main.dart';
 import 'package:auraday/models/models.dart';
 import 'package:auraday/screens/ai_assistant_screen.dart';
 import 'package:auraday/screens/battery_guard_screen.dart';
+import 'package:auraday/screens/calendar_screen.dart';
+import 'package:auraday/screens/focus_fullscreen_screen.dart';
 import 'package:auraday/screens/focus_habits_screen.dart';
 import 'package:auraday/screens/settings_sync_screen.dart';
 import 'package:auraday/screens/todo_wizard_screen.dart';
 import 'package:auraday/screens/wake_word_calibration_screen.dart';
+import 'package:auraday/screens/welcome_sign_in_screen.dart';
 import 'package:auraday/services/calendar_task_sync_engine.dart';
 import 'package:auraday/services/device_bridge.dart';
 import 'package:auraday/services/device_calendar_service.dart';
+import 'package:auraday/services/file_sync_service.dart';
 import 'package:auraday/services/gemini_chat_service.dart';
 import 'package:auraday/services/google_cloud_sync_service.dart';
 import 'package:auraday/services/ics_import_service.dart';
 import 'package:auraday/services/kokoro_tts_service.dart';
 import 'package:auraday/services/koshira_voice_service.dart';
+import 'package:auraday/services/lan_sync_service.dart';
+import 'package:auraday/services/local_sync_crypto.dart';
+import 'package:auraday/services/local_sync_merger.dart';
 import 'package:auraday/services/morning_briefing_service.dart';
 import 'package:auraday/services/natural_language_parser.dart';
 import 'package:auraday/services/nepali_calendar_service.dart';
@@ -34,8 +41,10 @@ import 'package:auraday/services/whisper_stt_service.dart';
 import 'package:auraday/state/aura_provider.dart';
 import 'package:auraday/theme/aura_theme.dart';
 import 'package:auraday/utils/vad_state_machine.dart';
+import 'package:auraday/widgets/account_profile_sheet.dart';
 import 'package:auraday/widgets/nepali_date_picker_dialog.dart';
 import 'package:auraday/widgets/restricted_settings_helper.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -807,11 +816,11 @@ END:VCALENDAR''';
       );
       await tester.pumpAndSettle();
 
-      // Strictly 5 top-level tabs: Home, Tasks, Calendar, Focus, Settings
+      // Strictly 5 top-level tabs: Home, Tasks, Calendar, Research, Settings
       expect(find.text('Home'), findsWidgets);
       expect(find.text('Tasks'), findsWidgets);
       expect(find.text('Calendar'), findsWidgets);
-      expect(find.text('Focus'), findsWidgets);
+      expect(find.text('Research'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
       expect(find.text('My Day'), findsNothing);
       expect(find.text('AI'), findsNothing);
@@ -834,10 +843,10 @@ END:VCALENDAR''';
       await tester.tap(find.text('Calendar').first);
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Focus tab -> Unified Research Mode & Detox Hard Lock Mode side by side
-      await tester.tap(find.text('Focus').first);
+      // Research tab -> Unified Research Mode & Detox Hard Lock Mode side by side
+      await tester.tap(find.text('Research').first);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Focus · Research & Detox'), findsOneWidget);
+      expect(find.text('Research Mode & Detox'), findsOneWidget);
       expect(find.text('Research Mode'), findsOneWidget);
       expect(find.text('Detox · Hard Lock Mode'), findsOneWidget);
       expect(find.textContaining('Cold-Turkey'), findsNothing);
@@ -2171,6 +2180,488 @@ END:VCALENDAR''',
       await tester.pumpAndSettle();
 
       expect(picked, DateTime(2026, 4, 14));
+    });
+  });
+
+  group('v5.4.0 Appearance Overhaul, AMOLED Research Mode, Privacy Sync, Banners & Nepali Patro', () {
+    test('curated siwakotiutsav.com.np palettes render distinct Classic/Dark tokens and retain palette under ThemeMode.system', () async {
+      expect(AuraAtmosphereX.curatedPalettes.length, 10);
+      for (final p in AuraAtmosphereX.curatedPalettes) {
+        final light = AuraTheme.paletteFor(p, Brightness.light);
+        final dark = AuraTheme.paletteFor(p, Brightness.dark);
+        expect(light.scaffoldBackground, isNot(equals(dark.scaffoldBackground)));
+        expect(light.textStrong, isNot(equals(light.scaffoldBackground)));
+        expect(dark.textStrong, isNot(equals(dark.scaffoldBackground)));
+      }
+      // Classic palette matches siwakotiutsav.com.np KU Blue & Crimson
+      final classicLight =
+          AuraTheme.paletteFor(AuraAtmosphere.classic, Brightness.light);
+      expect(classicLight.primaryAccent, const Color(0xFF0051BA));
+      expect(classicLight.secondaryAccent, const Color(0xFFE8000D));
+
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+      await provider.setManualAtmosphere(AuraAtmosphere.forest);
+      await provider.setThemeMode(ThemeMode.system);
+      expect(provider.themeMode, ThemeMode.system);
+      expect(provider.activeAtmosphere, AuraAtmosphere.forest);
+      provider.dispose();
+    });
+
+    testWidgets('Research Mode AMOLED screen uses pure #000000, auto-fades controls after 5s, reveals on tap, and pixel-shifts', (
+      WidgetTester tester,
+    ) async {
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.classic,
+              brightness: Brightness.dark,
+              useGoogleFonts: false,
+            ),
+            home: const FocusFullscreenScreen(
+              controlsFadeDelay: Duration(seconds: 5),
+              pixelShiftInterval: Duration(seconds: 10),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Pure true-black #000000 AMOLED canvas
+      final canvas = tester.widget<Material>(
+        find.byKey(const ValueKey('research_amoled_canvas')),
+      );
+      expect(canvas.color, const Color(0xFF000000));
+      expect(find.textContaining('RESEARCH MODE'), findsOneWidget);
+
+      // Controls visible initially
+      AnimatedOpacity controlsOpacity() => tester.widget<AnimatedOpacity>(
+            find.byKey(const ValueKey('research_controls_opacity')),
+          );
+      expect(controlsOpacity().opacity, 1.0);
+
+      // After 5 seconds of inactivity, controls auto-fade to 0.0
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controlsOpacity().opacity, 0.0);
+
+      // Tap anywhere reveals controls immediately
+      await tester.tap(find.byKey(const ValueKey('research_amoled_tap_surface')));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controlsOpacity().opacity, 1.0);
+
+      // After pixelShiftInterval (10s), pixel shift transform moves from Offset.zero
+      Transform shiftLayer() => tester.widget<Transform>(
+            find.byKey(const ValueKey('research_pixel_shift_layer')),
+          );
+      final initialTx = shiftLayer().transform.getTranslation();
+      await tester.pump(const Duration(seconds: 10));
+      final shiftedTx = shiftLayer().transform.getTranslation();
+      expect(
+        shiftedTx.x != initialTx.x || shiftedTx.y != initialTx.y,
+        isTrue,
+      );
+
+      provider.dispose();
+    });
+
+    test('Same-Wi-Fi LAN Sync: authenticated encryption, mDNS codec, unpaired 401 rejection, PIN pairing & UUID/timestamp merge', () async {
+      // 1. Authenticated encryption & tamper rejection
+      final secret = LocalSyncCrypto.generateSharedSecretHex();
+      expect(secret.length, 64);
+      final env = LocalSyncCrypto.encryptPayload(
+        plaintextJson: '{"hello":"koshira"}',
+        sharedSecretHex: secret,
+        senderDeviceId: 'dev-a',
+      );
+      expect(
+        LocalSyncCrypto.decryptPayload(envelope: env, sharedSecretHex: secret),
+        '{"hello":"koshira"}',
+      );
+      final tampered = Map<String, dynamic>.from(env)..['ciphertext'] = 'AAAA';
+      expect(
+        LocalSyncCrypto.decryptPayload(
+          envelope: tampered,
+          sharedSecretHex: secret,
+        ),
+        isNull,
+      );
+
+      // 2. mDNS announcement packet encode/decode round-trip
+      final pkt = LanSyncService.buildMdnsAnnouncementPacket(
+        deviceId: 'dev-alpha',
+        deviceName: 'Pixel 10 Pro',
+        fingerprint: LocalSyncCrypto.computeDeviceFingerprint('dev-alpha'),
+        port: 54321,
+      );
+      final parsedPeer =
+          LanSyncService.parseMdnsAnnouncementPacket(pkt, '192.168.1.50');
+      expect(parsedPeer, isNotNull);
+      expect(parsedPeer!.deviceId, 'dev-alpha');
+      expect(parsedPeer.deviceName, 'Pixel 10 Pro');
+      expect(parsedPeer.port, 54321);
+
+      // 3. Real loopback LAN pairing + unpaired rejection + encrypted merge
+      // (Temporarily clear TestWidgetsFlutterBinding's HTTP 400 interceptor for loopback test)
+      final prevHttpOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      try {
+        final storageA = SecureKeyStorage();
+        final storageB = SecureKeyStorage();
+        final lanA = LanSyncService(secureStorage: storageA);
+        final lanB = LanSyncService(secureStorage: storageB);
+
+        var snapA = <String, dynamic>{
+          'updatedAt': '2026-12-28T10:00:00.000',
+          'todos': [
+            {
+              'id': 'todo-a',
+              'title': 'From Laptop',
+              'createdAt': '2026-12-28T10:00:00.000',
+              'isCompleted': false,
+            },
+          ],
+          'habits': [
+            {
+              'id': 'h1',
+              'title': 'Walk',
+              'iconName': 'walk',
+              'completedDateKeys': ['2026-12-27'],
+            },
+          ],
+        };
+        var snapB = <String, dynamic>{
+          'updatedAt': '2026-12-28T10:05:00.000',
+          'todos': [
+            {
+              'id': 'todo-b',
+              'title': 'From Phone',
+              'createdAt': '2026-12-28T10:05:00.000',
+              'isCompleted': false,
+            },
+          ],
+          'habits': [
+            {
+              'id': 'h1',
+              'title': 'Walk',
+              'iconName': 'walk',
+              'completedDateKeys': ['2026-12-28'],
+            },
+          ],
+        };
+
+        var cfgA = LanSyncConfig(
+          deviceId: 'dev-a',
+          deviceName: 'Laptop A',
+          deviceFingerprint: LocalSyncCrypto.computeDeviceFingerprint('dev-a'),
+        );
+        var cfgB = LanSyncConfig(
+          deviceId: 'dev-b',
+          deviceName: 'Phone B',
+          deviceFingerprint: LocalSyncCrypto.computeDeviceFingerprint('dev-b'),
+        );
+
+        await lanA.start(
+          config: cfgA,
+          getSnapshot: () => snapA,
+          applyMergedSnapshot: (m) async => snapA = m,
+          onPeerPaired: (peer, _) async {
+            cfgA = cfgA.copyWith(pairedDevices: [peer]);
+            lanA.updateConfig(cfgA);
+          },
+          loopbackOnly: true,
+          enableMdns: false,
+        );
+        await lanB.start(
+          config: cfgB,
+          getSnapshot: () => snapB,
+          applyMergedSnapshot: (m) async => snapB = m,
+          onPeerPaired: (peer, _) async {
+            cfgB = cfgB.copyWith(pairedDevices: [peer]);
+            lanB.updateConfig(cfgB);
+          },
+          loopbackOnly: true,
+          enableMdns: false,
+        );
+
+        try {
+          // Unpaired sync MUST be rejected automatically with HTTP 401
+          final unauthorizedResp = await http.post(
+            Uri.http('127.0.0.1:${lanA.listeningPort}', '/koshira/sync'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'v': 1,
+              'senderId': 'stranger-device',
+              'nonce': '0' * 32,
+              'ciphertext': 'AAAA',
+              'mac': '0' * 64,
+            }),
+          );
+          expect(unauthorizedResp.statusCode, 401);
+
+          // Start pairing window on A -> wrong PIN fails
+          final pin = lanA.startPairingSession();
+          final wrongPin = pin == '123456' ? '654321' : '123456';
+          final badPair = await lanB.pairWithPeer(
+            host: '127.0.0.1',
+            port: lanA.listeningPort,
+            pin: wrongPin,
+          );
+          expect(badPair.ok, isFalse);
+
+          // Valid PIN pairs both devices securely and stores secret in SecureKeyStorage
+          final goodPair = await lanB.pairWithPeer(
+            host: '127.0.0.1',
+            port: lanA.listeningPort,
+            pin: pin,
+          );
+          expect(goodPair.ok, isTrue);
+          expect(await storageA.readLanPeerSecret('dev-b'), hasLength(64));
+          expect(await storageB.readLanPeerSecret('dev-a'), hasLength(64));
+
+          // Encrypted sync merges tasks & habit streaks from BOTH devices!
+          final syncRes = await lanB.syncWithPairedPeer(goodPair.peer!);
+          expect(syncRes.ok, isTrue);
+          final mergedTodoIdsA =
+              (snapA['todos'] as List).map((e) => (e as Map)['id']).toSet();
+          final mergedTodoIdsB =
+              (snapB['todos'] as List).map((e) => (e as Map)['id']).toSet();
+          expect(mergedTodoIdsA, containsAll(['todo-a', 'todo-b']));
+          expect(mergedTodoIdsB, containsAll(['todo-a', 'todo-b']));
+          final mergedHabitKeys =
+              ((snapB['habits'] as List).first as Map)['completedDateKeys']
+                  as List;
+          expect(mergedHabitKeys, containsAll(['2026-12-27', '2026-12-28']));
+        } finally {
+          await lanA.stop();
+          await lanB.stop();
+        }
+      } finally {
+        HttpOverrides.global = prevHttpOverrides;
+      }
+    });
+
+    test('OneDrive / Shared Folder FileSyncService performs atomic writes and merges remote updates cleanly', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('koshira_file_sync_');
+      final syncPath = '${tmpDir.path}${Platform.pathSeparator}koshira-sync.json';
+      final service = FileSyncService();
+      var localSnap = <String, dynamic>{
+        'updatedAt': '2026-12-28T11:00:00.000',
+        'todos': [
+          {
+            'id': 'local-1',
+            'title': 'Local Thesis Draft',
+            'createdAt': '2026-12-28T11:00:00.000',
+          },
+        ],
+      };
+
+      try {
+        // Seed remote file representing another device's OneDrive write
+        await FileSyncService.writeAtomically(
+          syncPath,
+          jsonEncode({
+            'updatedAt': '2026-12-28T11:02:00.000',
+            'todos': [
+              {
+                'id': 'remote-1',
+                'title': 'Remote Lab Notes',
+                'createdAt': '2026-12-28T11:02:00.000',
+              },
+            ],
+          }),
+        );
+
+        await service.configure(
+          config: FileSyncConfig(enabled: true, filePath: syncPath),
+          getSnapshot: () => localSnap,
+          applyMergedSnapshot: (m) async => localSnap = m,
+        );
+
+        final res = await service.syncNow();
+        expect(res.ok, isTrue);
+        expect(res.syncedAt, isNotNull);
+
+        // Both tasks merged without loss
+        final ids =
+            (localSnap['todos'] as List).map((e) => (e as Map)['id']).toSet();
+        expect(ids, containsAll(['local-1', 'remote-1']));
+
+        // Atomic write left ZERO stray .tmp.* files
+        final files = tmpDir.listSync().map((e) => e.path).toList();
+        expect(files.where((p) => p.contains('.tmp.')), isEmpty);
+        expect(File(syncPath).existsSync(), isTrue);
+
+        // Direct merger check
+        final direct = LocalSyncMerger.mergeSnapshots(
+          local: localSnap,
+          remote: {'updatedAt': '2026-12-28T11:05:00.000', 'todos': const []},
+        );
+        expect((direct['todos'] as List).length, 2);
+      } finally {
+        await service.stop();
+        if (tmpDir.existsSync()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
+    });
+
+    testWidgets('Google Sign-In removed from Welcome, Profile & Settings; Appearance Studio & Dismissible Sync Banners work cleanly', (
+      WidgetTester tester,
+    ) async {
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      // 1. Welcome wizard has zero "Sign In with Google" buttons
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.classic,
+              brightness: Brightness.light,
+              useGoogleFonts: false,
+            ),
+            home: const WelcomeSignInScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await provider.updateOnboardingProgress(
+        const OnboardingProgress(currentStep: 2),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sign In with Google'), findsNothing);
+      expect(find.textContaining('Same-Wi-Fi Auto-Sync'), findsOneWidget);
+
+      // 2. Profile sheet has zero "Sign In with Google" buttons
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.classic,
+              brightness: Brightness.light,
+              useGoogleFonts: false,
+            ),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () => showAccountProfileSheet(ctx),
+                    child: const Text('Open Device Sheet'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Device Sheet'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sign In with Google'), findsNothing);
+      expect(find.textContaining('Same-Wi-Fi Auto-Sync'), findsOneWidget);
+
+      // 3. Settings screen: Appearance Studio + Dismissible Sync Banner + Local/File Sync (zero Google Sign-In)
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            key: const ValueKey('settings_v54_app'),
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.classic,
+              brightness: Brightness.light,
+              useGoogleFonts: false,
+            ),
+            home: const SettingsSyncScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sign In with Google'), findsNothing);
+
+      final settingsScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('appearance_studio_card')),
+        250,
+        scrollable: settingsScroll,
+      );
+      expect(find.byKey(const ValueKey('appearance_live_preview')), findsOneWidget);
+
+      // Tap Imperial palette swatch -> Apply button appears -> Apply updates provider!
+      final imperialFinder = find.byKey(const ValueKey('palette_card_imperial'));
+      await tester.scrollUntilVisible(
+        imperialFinder,
+        200,
+        scrollable: settingsScroll,
+      );
+      await tester.ensureVisible(imperialFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(imperialFinder);
+      await tester.pumpAndSettle();
+      final applyFinder = find.byKey(const ValueKey('apply_palette_btn'));
+      await tester.ensureVisible(applyFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(applyFinder);
+      await tester.pumpAndSettle();
+      expect(provider.activeAtmosphere, AuraAtmosphere.imperial);
+
+      // Dismissible Sync Onboarding Banner disappears permanently when "Got it / Don't show again" is tapped
+      final dismissFinder =
+          find.byKey(const ValueKey('dismiss_sync_onboarding_banner_btn'));
+      await tester.scrollUntilVisible(
+        dismissFinder,
+        250,
+        scrollable: settingsScroll,
+      );
+      await tester.ensureVisible(dismissFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('sync_onboarding_banner')), findsOneWidget);
+      await tester.tap(dismissFinder);
+      await tester.pumpAndSettle();
+      expect(provider.syncOnboardingPrefs.dismissed, isTrue);
+      expect(find.byKey(const ValueKey('sync_onboarding_banner')), findsNothing);
+
+      provider.dispose();
+    });
+
+    testWidgets('Nepali Patro Calendar displays crisp grid, prominent BS header alongside AD, and muted-red Saturday/Holiday styling', (
+      WidgetTester tester,
+    ) async {
+      final provider = AuraProvider();
+      await provider.initialize(fetchLiveWeather: false, skipWelcome: true);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: provider,
+          child: MaterialApp(
+            theme: AuraTheme.build(
+              atmosphere: AuraAtmosphere.classic,
+              brightness: Brightness.light,
+              useGoogleFonts: false,
+            ),
+            home: const CalendarScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('nepali_patro_surface_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('patro_header_primary')), findsOneWidget);
+      expect(find.byKey(const ValueKey('patro_header_secondary')), findsOneWidget);
+      expect(find.text('SAT'), findsOneWidget);
+      expect(find.text('शनि'), findsOneWidget);
+
+      // Verify SAT header text is styled in muted Nepali Patro red (#B91C1C in light mode)
+      final satText = tester.widget<Text>(find.text('SAT'));
+      expect(satText.style?.color, const Color(0xFFB91C1C));
+
+      provider.dispose();
     });
   });
 }

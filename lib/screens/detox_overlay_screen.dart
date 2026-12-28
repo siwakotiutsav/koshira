@@ -128,7 +128,7 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
                                 provider.stopSpeaking();
                               } else {
                                 final spoken = isHard
-                                    ? 'Detox Mode active. You committed to this focus session. Stay on track. Return to your goal: ${dm.currentFocusGoal}.'
+                                    ? 'Detox Mode active. You committed to this research session. Stay on track. Return to your goal: ${dm.currentFocusGoal}.'
                                     : 'Detox Mode active. ${_softMessages[msgIndex]}';
                                 provider.speakText(spoken);
                               }
@@ -258,7 +258,7 @@ class _DetoxOverlayScreenState extends State<DetoxOverlayScreen> {
                       ),
                       const SizedBox(height: 6),
                       const Text(
-                        'You committed to this focus session.\nStay on track. Return to your goal.',
+                        'You committed to this research session.\nStay on track. Return to your goal.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: Colors.white,

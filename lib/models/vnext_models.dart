@@ -12,7 +12,7 @@ extension ReminderTypeX on ReminderType {
         ReminderType.task => 'Task Reminder',
         ReminderType.meeting => 'Meeting Reminder',
         ReminderType.habit => 'Habit Reminder',
-        ReminderType.focusSessionStart => 'Focus Session Start',
+        ReminderType.focusSessionStart => 'Research Session Start',
         ReminderType.morningBriefing => 'Morning Briefing',
         ReminderType.dailyPlanning => 'Daily Planning',
       };
